@@ -2,6 +2,7 @@
 
 mod import;
 pub(crate) mod lex;
+mod shapes;
 
 use import::Files;
 pub(crate) use import::Loader;
@@ -17,7 +18,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette` or `voxels`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels` or `model`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -89,6 +90,8 @@ pub(crate) fn parse(
         errors,
         palettes: Vec::new(),
         models: Vec::new(),
+        shape_models: Vec::new(),
+        order: Vec::new(),
         definitions: 0,
         voxels: 0,
         names: &files.names,
@@ -178,6 +181,9 @@ struct Parser<'a, 'l> {
     errors: Errors,
     palettes: Vec<PaletteDef<'a>>,
     models: Vec<ModelDef<'a>>,
+    shape_models: Vec<shapes::ShapeModelDef<'a>>,
+    /// The models in definition order: whether each is of primitives, and its index.
+    order: Vec<(bool, usize)>,
     definitions: usize,
     /// The names of the files of the parse, for messages.
     names: &'l [String],
@@ -432,6 +438,7 @@ impl<'a> Parser<'a, '_> {
         match node.keyword() {
             "palette" => self.palette(node),
             "voxels" => self.voxels(node),
+            "model" => self.shape_model(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -875,6 +882,7 @@ impl<'a> Parser<'a, '_> {
             unit,
             levels,
         });
+        self.order.push((false, self.models.len() - 1));
         Ok(())
     }
 
@@ -943,15 +951,29 @@ impl<'a> Parser<'a, '_> {
             }
         }
         let mut models: Vec<VoxelModel> = Vec::new();
+        // Names are one space for both kinds of model, checked in definition order.
         let mut names: HashMap<&str, Position> = HashMap::new();
-        let written: HashSet<&str> = self.palettes.iter().map(|d| d.name.text).collect();
-        for def in &self.models {
-            if let Some(&first) = names.get(def.name.text) {
+        let mut repeated: HashSet<(bool, usize)> = HashSet::new();
+        for &(shaped, i) in &self.order {
+            let name = if shaped {
+                self.shape_models[i].name
+            } else {
+                self.models[i].name
+            };
+            if let Some(&first) = names.get(name.text) {
                 self.errors
-                    .push(duplicate(def.name, "Model", first, self.names));
+                    .push(duplicate(name, "Model", first, self.names));
+                repeated.insert((shaped, i));
+            } else {
+                names.insert(name.text, name.pos);
+            }
+        }
+        let written: HashSet<&str> = self.palettes.iter().map(|d| d.name.text).collect();
+        let mut kept_voxels: Vec<Option<usize>> = vec![None; self.models.len()];
+        for (def_index, def) in self.models.iter().enumerate() {
+            if repeated.contains(&(false, def_index)) {
                 continue;
             }
-            names.insert(def.name.text, def.name.pos);
             let Some(&p) = index.get(def.palette.text) else {
                 // A palette with errors of its own has them reported already.
                 if !written.contains(def.palette.text) {
@@ -1019,6 +1041,7 @@ impl<'a> Parser<'a, '_> {
             let origin =
                 def.origin
                     .unwrap_or([def.size[0] as f32 / 2.0, 0.0, def.size[1] as f32 / 2.0]);
+            kept_voxels[def_index] = Some(models.len());
             models.push(VoxelModel {
                 name: def.name.text.to_owned(),
                 size: def.size,
@@ -1029,9 +1052,92 @@ impl<'a> Parser<'a, '_> {
                 keys,
             });
         }
+        let mut shape_models = Vec::new();
+        let mut kept_shapes: Vec<Option<usize>> = vec![None; self.shape_models.len()];
+        for (def_index, def) in self.shape_models.iter().enumerate() {
+            if repeated.contains(&(true, def_index)) {
+                continue;
+            }
+            let Some(&p) = index.get(def.palette.text) else {
+                if !written.contains(def.palette.text) {
+                    self.errors.push(def.palette.error(
+                        ErrorCode::UnknownName,
+                        format!("Unknown palette `{}`", def.palette.text),
+                    ));
+                }
+                continue;
+            };
+            let palette = &kept[p];
+            // The keys the shapes use, in palette order, each once.
+            let mut used = vec![false; palette.keys.len()];
+            let mut ok = true;
+            for shape in &def.shapes {
+                for t in shape.keys {
+                    let key = t.text.chars().next().unwrap_or('.');
+                    match palette.keys.iter().position(|&(k, _)| k == key) {
+                        Some(i) => used[i] = true,
+                        None => {
+                            if self.errors.keeps(Some(t.pos)) {
+                                self.errors.push(shapes::unknown_key(t, &palette.name));
+                            }
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let keys: Vec<char> = palette
+                .keys
+                .iter()
+                .zip(&used)
+                .filter(|(_, u)| **u)
+                .map(|(&(k, _), _)| k)
+                .collect();
+            let resolved: Vec<crate::primitive::Shape> = def
+                .shapes
+                .iter()
+                .map(|s| crate::primitive::Shape {
+                    kind: s.kind,
+                    at: s.at,
+                    keys: s.keys.map(|t| {
+                        let key = t.text.chars().next().unwrap_or('.');
+                        keys.iter().position(|&k| k == key).unwrap_or(0) as u16
+                    }),
+                })
+                .collect();
+            // The pivot defaults to the middle of the base of the shapes' box.
+            let (min, max) = crate::primitive::bounds(&resolved);
+            let origin =
+                def.origin
+                    .unwrap_or([(min[0] + max[0]) / 2.0, min[1], (min[2] + max[2]) / 2.0]);
+            kept_shapes[def_index] = Some(shape_models.len());
+            shape_models.push(crate::primitive::ShapeModel {
+                name: def.name.text.to_owned(),
+                palette: p,
+                origin,
+                unit: def.unit,
+                shapes: resolved,
+                keys,
+            });
+        }
+        let order = self
+            .order
+            .iter()
+            .filter_map(|&(shaped, i)| {
+                if shaped {
+                    kept_shapes[i].map(crate::document::Entry::Shapes)
+                } else {
+                    kept_voxels[i].map(crate::document::Entry::Voxels)
+                }
+            })
+            .collect();
         Document {
             palettes: kept,
             models,
+            shape_models,
+            order,
         }
     }
 

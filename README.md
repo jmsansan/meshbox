@@ -21,10 +21,11 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest and a fence post, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post and a well, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): three props for a small forest game
-sharing one palette, as `meshbox render` draws them.
+The [showcase](examples/showcase.meshbox): four props for a small forest game
+sharing one palette, as `meshbox render` draws them. Three are voxels; the well is
+made of primitives.
 
 ## Capabilities
 
@@ -38,7 +39,8 @@ sharing one palette, as `meshbox render` draws them.
 | Four-view preview sheet (PNG) | Available |
 | Imports through a loader, in memory and in WebAssembly | Available |
 | Command-line tool: `check` and `render` | Available |
-| Low-poly primitives, composition and modifiers | Planned (0.2) |
+| Low-poly primitives with per-face keys | Available |
+| Composition and modifiers | Planned (0.2) |
 | Heightmap terrain | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
@@ -150,6 +152,44 @@ preview's top view shows, so text and picture match. A missing level is empty.
   `1/16`, the 16-pixels-per-meter scale of Diamon's sprites).
 
 Coordinates follow glTF: right-handed, +Y up, meters.
+
+### Models of primitives
+
+```meshbox
+palette house
+  w #c8b090
+  r #8a3324
+  s #707070
+
+model wall palette=house unit=0.0625
+  box      size=12x8x10 key=w top=r
+  wedge    size=14x5x12 at=-1,10,-1 key=r
+  cylinder radius=1.5 height=6 segments=8 at=9,10,3 key=s
+```
+
+`model NAME palette=P` is made of primitives, one per line, in units of `unit=`
+meters (default `1/16`). Sizes are decimals; `WxDxH` is the width (along +X), depth
+(along +Z) and height (along +Y), as for voxels.
+
+| Primitive | Options | Placed by `at=x,y,z` (default `0,0,0`) | Face groups |
+| --- | --- | --- | --- |
+| `box` | `size=WxDxH` | its minimum corner | `top`, `bottom`, `front`, `back`, `left`, `right` |
+| `wedge` (a ramp) | `size=WxDxH` | its minimum corner; full height at the back (-Z), none at the front | `top` (the slope), `bottom`, `back`, `left`, `right` |
+| `prism` (a gable roof) | `size=WxDxH` | its minimum corner; the ridge runs along Z at the middle of X | `top` (both slopes), `bottom`, `front`, `back` |
+| `cylinder` | `radius=`, `height=`, `segments=` (3 to 64, default 8) | the center of its base | `top`, `bottom`, `sides` |
+| `cone` | `radius=`, `height=`, `segments=` | the center of its base | `bottom`, `sides` |
+| `sphere` | `radius=`, `segments=`, `rings=` (2 to 64, default half the segments) | its center | `top` and `bottom` (the caps), `sides` |
+| `plane` | `size=WxD` | its minimum corner; one-sided, facing +Y | none |
+
+- `key=` colors the whole shape. A group's option overrides it for those faces;
+  `sides=` sets every group between the top and the bottom, and a named side (such
+  as `front=` on a box) wins over it. A group a primitive does not have is an error.
+- Normals are flat, and faces come in a fixed order. Every shape but the plane is
+  closed. Angles come from a series computed in the crate, not from the platform's
+  `sin` and `cos`, so a model gives the same bytes on every platform.
+- `origin=x,y,z` is the pivot in units (default: the middle of the base of the box
+  around the shapes). Voxel models and models of primitives share one space of
+  names.
 
 ### Imports
 
@@ -308,8 +348,8 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 
 ## Limitations
 
-- 0.1 reads voxel models only; primitives, terrain, generators, animation and
-  materials are planned (see the table above).
+- Composition, terrain, generators, animation and materials are planned (see the
+  table above). Primitives cannot yet be rotated or reused across models.
 - Faces are flat colors from the palette texture; there are no smooth normals,
   ambient occlusion or per-key materials yet.
 - Greedy meshing is fast, not minimal, and leaves T-junctions where large and small

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Low-poly primitives (#18): `model NAME palette=P [unit=U] [origin=x,y,z]` with one
+  primitive per line: `box`, `wedge` (a ramp), `prism` (a gable roof), `cylinder` and
+  `cone` with 3 to 64 `segments`, a latitude and longitude `sphere`, and a one-sided
+  `plane`, placed with `at=`. `key=` colors a shape and `top=`, `bottom=`, `sides=`
+  (and `front=`, `back=`, `left=`, `right=` where a shape has them) key its face
+  groups apart. Flat normals, faces in a fixed order, every shape but the plane
+  closed, and angles from a series of the crate's own rather than the platform's
+  `sin` and `cos`, so that meshes are byte-identical everywhere. Models of
+  primitives mesh, export to glb and preview with voxel models, in definition order,
+  and share their names: `Document::shape_models`, `Document::shape_model`,
+  `Document::model_names` and `ShapeModel`. In `meshbox.json`, their `size` is
+  `null`. The showcase gains a well made of every primitive.
+
 ## 0.1.0 (2026-11-27)
 
 The first release: voxel models from text to glTF and a preview sheet.

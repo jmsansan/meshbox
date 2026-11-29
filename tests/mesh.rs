@@ -303,12 +303,12 @@ fn meshing_64_cubed_is_fast() {
 fn the_showcase_meshes_have_their_golden_hashes() {
     let document = Document::parse(include_str!("../examples/showcase.meshbox")).unwrap();
     let hashes: Vec<(String, u64)> = document
-        .models()
-        .iter()
-        .map(|m| {
+        .model_names()
+        .into_iter()
+        .map(|name| {
             (
-                m.name().to_owned(),
-                common::fnv(&document.mesh(m.name()).unwrap().to_bytes()),
+                name.to_owned(),
+                common::fnv(&document.mesh(name).unwrap().to_bytes()),
             )
         })
         .collect();
@@ -316,6 +316,7 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         ("mushroom".to_owned(), 4617689817319154347),
         ("chest".to_owned(), 12330553668500654426),
         ("fence_post".to_owned(), 11905619498487557074),
+        ("well".to_owned(), 17814713038400189093),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }

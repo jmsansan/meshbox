@@ -1,0 +1,634 @@
+//! Low-poly primitives: boxes, wedges, gable prisms, cylinders, cones, spheres and
+//! planes, placed in a `model` and meshed with flat normals (#18).
+//!
+//! Every shape is convex, made of flat convex faces in a fixed order. Angles come from
+//! [`turn`], a polynomial of the crate's own evaluated in `f64` with operations that
+//! IEEE 754 rounds exactly, never from the platform's `sin` and `cos`, so that a model
+//! gives the same bytes on every platform.
+
+use crate::mesh::Mesh;
+use crate::palette::{Palette, PaletteTexture};
+use crate::{Error, ErrorCode, Limits, Result};
+
+/// The fewest and most segments around a cylinder, cone or sphere.
+pub(crate) const MIN_SEGMENTS: u32 = 3;
+pub(crate) const MAX_SEGMENTS: u32 = 64;
+/// The fewest rings from pole to pole of a sphere; the most is [`MAX_SEGMENTS`].
+pub(crate) const MIN_RINGS: u32 = 2;
+
+/// What a primitive is, with its sizes in the model's units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    /// `[width, depth, height]` from the minimum corner.
+    Box([f32; 3]),
+    /// A ramp: full height at the back (-Z), down to nothing at the front (+Z).
+    Wedge([f32; 3]),
+    /// A gable roof: a triangle across X, its ridge at the middle, along Z.
+    Prism([f32; 3]),
+    /// Around +Y from the center of its base.
+    Cylinder {
+        radius: f32,
+        height: f32,
+        segments: u32,
+    },
+    Cone {
+        radius: f32,
+        height: f32,
+        segments: u32,
+    },
+    /// Around its center.
+    Sphere {
+        radius: f32,
+        segments: u32,
+        rings: u32,
+    },
+    /// `[width, depth]`, one-sided, facing +Y.
+    Plane([f32; 2]),
+}
+
+/// The face groups whose key can be set apart from the shape's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Group {
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Left,
+    Right,
+    /// The round sides of a cylinder, cone or sphere.
+    Sides,
+}
+
+impl Group {
+    pub(crate) const ALL: [Group; 7] = [
+        Group::Top,
+        Group::Bottom,
+        Group::Front,
+        Group::Back,
+        Group::Left,
+        Group::Right,
+        Group::Sides,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Group::Top => "top",
+            Group::Bottom => "bottom",
+            Group::Front => "front",
+            Group::Back => "back",
+            Group::Left => "left",
+            Group::Right => "right",
+            Group::Sides => "sides",
+        }
+    }
+}
+
+impl Kind {
+    /// The groups this kind has. `sides=` sets those between the top and the bottom.
+    pub(crate) fn groups(self) -> &'static [Group] {
+        use Group::*;
+        match self {
+            Kind::Box(_) => &[Top, Bottom, Front, Back, Left, Right],
+            Kind::Wedge(_) => &[Top, Bottom, Back, Left, Right],
+            Kind::Prism(_) => &[Top, Bottom, Front, Back],
+            Kind::Cylinder { .. } | Kind::Sphere { .. } => &[Top, Bottom, Sides],
+            Kind::Cone { .. } => &[Bottom, Sides],
+            Kind::Plane(_) => &[],
+        }
+    }
+
+    /// The keyword of the kind.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Kind::Box(_) => "box",
+            Kind::Wedge(_) => "wedge",
+            Kind::Prism(_) => "prism",
+            Kind::Cylinder { .. } => "cylinder",
+            Kind::Cone { .. } => "cone",
+            Kind::Sphere { .. } => "sphere",
+            Kind::Plane(_) => "plane",
+        }
+    }
+}
+
+/// A primitive placed in a model: its kind, its place, and its key for each group as
+/// an index into the model's keys.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shape {
+    pub kind: Kind,
+    /// The minimum corner of a box, wedge, prism or plane; the center of the base of a
+    /// cylinder or cone; the center of a sphere.
+    pub at: [f32; 3],
+    /// The key of each group, in the order of [`Group::ALL`].
+    pub keys: [u16; 7],
+}
+
+/// A model made of primitives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeModel {
+    pub(crate) name: String,
+    pub(crate) palette: usize,
+    pub(crate) origin: [f32; 3],
+    pub(crate) unit: f32,
+    pub(crate) shapes: Vec<Shape>,
+    /// The palette keys the shapes use, in palette order.
+    pub(crate) keys: Vec<char>,
+}
+
+impl ShapeModel {
+    /// The model's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The origin, in units, that positions are measured from.
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// The side of one unit, in meters.
+    pub fn unit(&self) -> f32 {
+        self.unit
+    }
+
+    /// The index of the model's palette among the document's palettes.
+    pub fn palette_index(&self) -> usize {
+        self.palette
+    }
+
+    /// How many primitives the model has.
+    pub fn shape_count(&self) -> usize {
+        self.shapes.len()
+    }
+
+    /// The box around the model's shapes, in units: its minimum and maximum corners.
+    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        bounds(&self.shapes)
+    }
+}
+
+/// The cosine and sine of `k / n` of a turn, in `f32`, without the platform's
+/// trigonometry: the angle is folded into the first quadrant with exact integer
+/// arithmetic, then a Taylor series runs in `f64`. Quarter turns are exact.
+pub(crate) fn turn(k: u32, n: u32) -> [f32; 2] {
+    let t = (k % n) as u64;
+    let n64 = n as u64;
+    let quadrant = 4 * t / n64;
+    let rest = 4 * t - quadrant * n64;
+    let (c, s) = if rest == 0 {
+        (1.0, 0.0)
+    } else {
+        let x = std::f64::consts::FRAC_PI_2 * rest as f64 / n64 as f64;
+        series(x)
+    };
+    let (c, s) = match quadrant {
+        0 => (c, s),
+        1 => (-s, c),
+        2 => (-c, -s),
+        _ => (s, -c),
+    };
+    [c as f32, s as f32]
+}
+
+/// `(cos x, sin x)` for `0 <= x <= π/2`, by Taylor series to well past `f32`'s
+/// precision.
+fn series(x: f64) -> (f64, f64) {
+    let x2 = x * x;
+    let (mut cos, mut sin) = (0.0f64, 0.0f64);
+    // Horner's rule from the highest term: x^26 / 26! is below 1e-22 at π/2.
+    for i in (0..=13).rev() {
+        let n = 2.0 * i as f64;
+        cos = 1.0 - x2 * cos / ((n + 1.0) * (n + 2.0));
+        sin = 1.0 - x2 * sin / ((n + 2.0) * (n + 3.0));
+    }
+    (cos, x * sin)
+}
+
+/// A flat convex face: its corners, counter-clockwise seen from outside, and its group.
+struct Face {
+    corners: Vec<[f32; 3]>,
+    group: Group,
+}
+
+fn face(corners: Vec<[f32; 3]>, group: Group) -> Face {
+    Face { corners, group }
+}
+
+/// The faces of `shape`, in units, in a fixed order, each turned to face outward.
+fn faces(shape: &Shape) -> Vec<Face> {
+    use Group::*;
+    let [ax, ay, az] = shape.at;
+    let mut out = match shape.kind {
+        Kind::Box([w, d, h]) => {
+            let (x0, x1, y0, y1, z0, z1) = (ax, ax + w, ay, ay + h, az, az + d);
+            vec![
+                face(
+                    vec![[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+                    Top,
+                ),
+                face(
+                    vec![[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                    Bottom,
+                ),
+                face(
+                    vec![[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+                    Front,
+                ),
+                face(
+                    vec![[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+                    Back,
+                ),
+                face(
+                    vec![[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+                    Left,
+                ),
+                face(
+                    vec![[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+                    Right,
+                ),
+            ]
+        }
+        Kind::Wedge([w, d, h]) => {
+            let (x0, x1, y0, y1, z0, z1) = (ax, ax + w, ay, ay + h, az, az + d);
+            vec![
+                face(
+                    vec![[x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z0]],
+                    Top,
+                ),
+                face(
+                    vec![[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                    Bottom,
+                ),
+                face(
+                    vec![[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+                    Back,
+                ),
+                face(vec![[x0, y0, z0], [x0, y0, z1], [x0, y1, z0]], Left),
+                face(vec![[x1, y0, z1], [x1, y0, z0], [x1, y1, z0]], Right),
+            ]
+        }
+        Kind::Prism([w, d, h]) => {
+            let (x0, x1, y0, y1, z0, z1) = (ax, ax + w, ay, ay + h, az, az + d);
+            let xm = ax + w / 2.0;
+            vec![
+                face(
+                    vec![[x0, y0, z0], [x0, y0, z1], [xm, y1, z1], [xm, y1, z0]],
+                    Top,
+                ),
+                face(
+                    vec![[x1, y0, z1], [x1, y0, z0], [xm, y1, z0], [xm, y1, z1]],
+                    Top,
+                ),
+                face(
+                    vec![[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+                    Bottom,
+                ),
+                face(vec![[x0, y0, z1], [x1, y0, z1], [xm, y1, z1]], Front),
+                face(vec![[x1, y0, z0], [x0, y0, z0], [xm, y1, z0]], Back),
+            ]
+        }
+        Kind::Cylinder {
+            radius,
+            height,
+            segments,
+        } => {
+            let ring = |y: f32| circle(shape.at, radius, y, segments);
+            let (bottom, top) = (ring(ay), ring(ay + height));
+            let mut faces = vec![
+                face(top.iter().rev().copied().collect(), Top),
+                face(bottom.clone(), Bottom),
+            ];
+            for i in 0..segments as usize {
+                let j = (i + 1) % segments as usize;
+                faces.push(face(vec![bottom[i], bottom[j], top[j], top[i]], Sides));
+            }
+            faces
+        }
+        Kind::Cone {
+            radius,
+            height,
+            segments,
+        } => {
+            let bottom = circle(shape.at, radius, ay, segments);
+            let apex = [ax, ay + height, az];
+            let mut faces = vec![face(bottom.clone(), Bottom)];
+            for i in 0..segments as usize {
+                let j = (i + 1) % segments as usize;
+                faces.push(face(vec![bottom[i], bottom[j], apex], Sides));
+            }
+            faces
+        }
+        Kind::Sphere {
+            radius,
+            segments,
+            rings,
+        } => {
+            // Ring `i` of `rings + 1`, from the bottom pole: its height and radius.
+            let ring = |i: u32| {
+                let [c, s] = turn(i, 2 * rings);
+                circle(shape.at, radius * s, ay - radius * c, segments)
+            };
+            let bottom = [ax, ay - radius, az];
+            let top = [ax, ay + radius, az];
+            let n = segments as usize;
+            let mut faces = Vec::new();
+            let mut below = ring(1);
+            for i in 0..n {
+                faces.push(face(vec![bottom, below[(i + 1) % n], below[i]], Bottom));
+            }
+            for r in 1..rings - 1 {
+                let above = ring(r + 1);
+                for i in 0..n {
+                    let j = (i + 1) % n;
+                    faces.push(face(vec![below[i], below[j], above[j], above[i]], Sides));
+                }
+                below = above;
+            }
+            for i in 0..n {
+                faces.push(face(vec![top, below[i], below[(i + 1) % n]], Top));
+            }
+            faces
+        }
+        Kind::Plane([w, d]) => {
+            let (x0, x1, z0, z1) = (ax, ax + w, az, az + d);
+            // One-sided, so it keeps its own winding: it faces +Y.
+            return vec![face(
+                vec![[x0, ay, z0], [x0, ay, z1], [x1, ay, z1], [x1, ay, z0]],
+                Top,
+            )];
+        }
+    };
+    // Each shape is convex: a face that turns toward the shape's center is reversed.
+    let (min, max) = bounds(std::slice::from_ref(shape));
+    let center = [0, 1, 2].map(|i| (min[i] + max[i]) / 2.0);
+    for f in &mut out {
+        let n = cross_of(&f.corners);
+        let toward = [0, 1, 2]
+            .map(|i| f.corners[0][i] - center[i])
+            .iter()
+            .zip(n)
+            .map(|(a, b)| a * b)
+            .sum::<f32>();
+        if toward < 0.0 {
+            f.corners.reverse();
+        }
+    }
+    out
+}
+
+/// `segments` points around +Y through `center`, at height `y`, from +X toward +Z.
+fn circle(center: [f32; 3], radius: f32, y: f32, segments: u32) -> Vec<[f32; 3]> {
+    (0..segments)
+        .map(|k| {
+            let [c, s] = turn(k, segments);
+            [center[0] + radius * c, y, center[2] + radius * s]
+        })
+        .collect()
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The unnormalized normal of a flat convex polygon, from its first three corners.
+fn cross_of(corners: &[[f32; 3]]) -> [f32; 3] {
+    cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))
+}
+
+/// A unit vector along `v`, with `f32` operations that IEEE 754 rounds exactly.
+pub(crate) fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if length > 0.0 {
+        v.map(|c| c / length)
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+/// The box around `shapes`, in units.
+pub(crate) fn bounds(shapes: &[Shape]) -> ([f32; 3], [f32; 3]) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for shape in shapes {
+        let [ax, ay, az] = shape.at;
+        let (lo, hi) = match shape.kind {
+            Kind::Box([w, d, h]) | Kind::Wedge([w, d, h]) | Kind::Prism([w, d, h]) => {
+                ([ax, ay, az], [ax + w, ay + h, az + d])
+            }
+            Kind::Cylinder { radius, height, .. } | Kind::Cone { radius, height, .. } => (
+                [ax - radius, ay, az - radius],
+                [ax + radius, ay + height, az + radius],
+            ),
+            Kind::Sphere { radius, .. } => (
+                [ax - radius, ay - radius, az - radius],
+                [ax + radius, ay + radius, az + radius],
+            ),
+            Kind::Plane([w, d]) => ([ax, ay, az], [ax + w, ay, az + d]),
+        };
+        for i in 0..3 {
+            min[i] = min[i].min(lo[i]);
+            max[i] = max[i].max(hi[i]);
+        }
+    }
+    if shapes.is_empty() {
+        ([0.0; 3], [0.0; 3])
+    } else {
+        (min, max)
+    }
+}
+
+/// A triangle of a model in units, with its flat unit normal and its key index.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Triangle {
+    pub corners: [[f32; 3]; 3],
+    pub normal: [f32; 3],
+    pub key: u16,
+}
+
+/// A flat face of a model in units, with its unit normal, key and translucency.
+struct Polygon {
+    corners: Vec<[f32; 3]>,
+    normal: [f32; 3],
+    key: u16,
+    translucent: bool,
+}
+
+/// The polygons of `model`, each as its corners, normal and key, opaque ones first,
+/// translucent after; faces of a fully transparent key are left out. Stops with
+/// `None` once more than `max` triangles would be made.
+fn polygons(model: &ShapeModel, palette: &Palette, max: u64) -> Option<Vec<Polygon>> {
+    let color = |key: u16| {
+        palette
+            .keys
+            .iter()
+            .find(|(k, _)| *k == model.keys[key as usize])
+            .map(|&(_, c)| c)
+    };
+    let mut opaque = Vec::new();
+    let mut clear = Vec::new();
+    let mut triangles = 0u64;
+    for shape in &model.shapes {
+        for f in faces(shape) {
+            let index = Group::ALL.iter().position(|g| *g == f.group).unwrap_or(0);
+            let key = shape.keys[index];
+            let Some(c) = color(key) else { continue };
+            if c.a == 0 {
+                continue;
+            }
+            triangles += f.corners.len() as u64 - 2;
+            if triangles > max {
+                return None;
+            }
+            let normal = normalize(cross_of(&f.corners));
+            let entry = Polygon {
+                corners: f.corners,
+                normal,
+                key,
+                translucent: !c.is_opaque(),
+            };
+            if c.is_opaque() {
+                opaque.push(entry);
+            } else {
+                clear.push(entry);
+            }
+        }
+    }
+    opaque.extend(clear);
+    Some(opaque)
+}
+
+/// The triangles of `model` in units, opaque first, for the preview.
+pub(crate) fn triangles(
+    model: &ShapeModel,
+    palette: &Palette,
+    max: u64,
+) -> Option<(Vec<Triangle>, Vec<Triangle>)> {
+    let mut opaque = Vec::new();
+    let mut clear = Vec::new();
+    for Polygon {
+        corners,
+        normal,
+        key,
+        translucent,
+    } in polygons(model, palette, max)?
+    {
+        for i in 1..corners.len() - 1 {
+            let t = Triangle {
+                corners: [corners[0], corners[i], corners[i + 1]],
+                normal,
+                key,
+            };
+            if translucent {
+                clear.push(t);
+            } else {
+                opaque.push(t);
+            }
+        }
+    }
+    Some((opaque, clear))
+}
+
+/// The mesh of `model`, whose palette is `palettes[model.palette]`. `vertices` counts
+/// the vertices of the document's meshes so far.
+pub(crate) fn mesh(
+    model: &ShapeModel,
+    palettes: &[Palette],
+    texture: Option<&PaletteTexture>,
+    limits: &Limits,
+    vertices: &mut u64,
+) -> Result<Mesh> {
+    let palette = &palettes[model.palette];
+    let Some(polygons) = polygons(model, palette, limits.max_triangles) else {
+        return Err(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "Model `{}` meshes to more triangles than the limit of {}",
+                model.name, limits.max_triangles
+            ),
+        ));
+    };
+    let count: u64 = polygons.iter().map(|p| p.corners.len() as u64).sum();
+    *vertices += count;
+    if *vertices > limits.max_vertices {
+        return Err(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "With model `{}`, the meshes have more vertices than the limit of {}",
+                model.name, limits.max_vertices
+            ),
+        ));
+    }
+    let uvs: Vec<[f32; 2]> = model
+        .keys
+        .iter()
+        .map(|&key| {
+            texture
+                .and_then(|t| t.uv_of(model.palette, key))
+                .unwrap_or([0.0, 0.0])
+        })
+        .collect();
+    let mut mesh = Mesh::default();
+    let mut translucent_start = None;
+    for Polygon {
+        corners,
+        normal,
+        key,
+        translucent,
+    } in &polygons
+    {
+        if *translucent && translucent_start.is_none() {
+            translucent_start = Some(mesh.indices.len());
+        }
+        let base = mesh.positions.len() as u32;
+        for &c in corners {
+            mesh.positions.push(position(c, model.origin, model.unit));
+            mesh.normals.push(*normal);
+            mesh.uvs.push(uvs[*key as usize]);
+        }
+        for i in 1..corners.len() as u32 - 1 {
+            mesh.indices
+                .extend_from_slice(&[base, base + i, base + i + 1]);
+        }
+    }
+    mesh.translucent_start = translucent_start.unwrap_or(mesh.indices.len());
+    mesh.naive_triangles = mesh.indices.len() as u64 / 3;
+    Ok(mesh)
+}
+
+/// A point in units to meters from the origin.
+fn position(c: [f32; 3], origin: [f32; 3], unit: f32) -> [f32; 3] {
+    [
+        (c[0] - origin[0]) * unit,
+        (c[1] - origin[1]) * unit,
+        (c[2] - origin[2]) * unit,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_are_exact_at_quarters_and_close_elsewhere() {
+        assert_eq!(turn(0, 4), [1.0, 0.0]);
+        assert_eq!(turn(1, 4), [0.0, 1.0]);
+        assert_eq!(turn(2, 4), [-1.0, 0.0]);
+        assert_eq!(turn(3, 4), [0.0, -1.0]);
+        for n in MIN_SEGMENTS..=MAX_SEGMENTS * 2 {
+            for k in 0..n {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                let [c, s] = turn(k, n);
+                assert!((c as f64 - a.cos()).abs() < 1e-7, "{k}/{n}");
+                assert!((s as f64 - a.sin()).abs() < 1e-7, "{k}/{n}");
+            }
+        }
+    }
+}

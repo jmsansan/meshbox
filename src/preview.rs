@@ -6,10 +6,11 @@
 //! meet, at a T-junction too, leave no crack, and the model's origin and unit do not
 //! change a pixel.
 
+use crate::document::Source;
 use crate::mesher::{Quad, quads};
 use crate::palette::Palette;
+use crate::primitive::{self, ShapeModel, Triangle};
 use crate::raster::{Canvas, SUBPIXEL, Vertex, blend};
-use crate::voxel::VoxelModel;
 use crate::{Color, Error, ErrorCode, Image, Limits, Result, label_font};
 
 /// How a preview sheet is drawn.
@@ -70,19 +71,22 @@ const DIFFUSE: f32 = 0.55;
 /// fraction of a voxel apart never tie.
 const DEPTH: i64 = 1 << 16;
 
-/// One view laid out: an integer projection of voxel coordinates to subpixels.
+/// One view laid out: a projection of model units to subpixels, rounded once per
+/// corner, so that the voxel corners of a voxel model land exactly and the shared
+/// corners of a model's faces land on the same subpixel.
 struct Frame {
     view: View,
     width: u32,
     height: u32,
-    /// Subpixels per voxel along the projection's directions.
+    /// Subpixels per unit along the projection's directions.
     step: [i64; 3],
     /// What is subtracted so that the model's box starts at (0, 0).
     offset: [i64; 2],
 }
 
 impl Frame {
-    fn new(view: View, model: &VoxelModel, scale: u32) -> Frame {
+    /// The view of the box from `min` to `max`, in units.
+    fn new(view: View, min: [f32; 3], max: [f32; 3], scale: u32) -> Frame {
         let s = scale as i64 * SUBPIXEL;
         // The isometric view is a quarter larger; its steps are rounded once, to
         // whole subpixels, so that every voxel corner projects exactly.
@@ -98,44 +102,44 @@ impl Frame {
             step,
             offset: [0, 0],
         };
-        let [w, d, h] = model.size.map(|v| v as i32);
-        let corners = [
-            [0, 0, 0],
-            [w, 0, 0],
-            [0, h, 0],
-            [w, h, 0],
-            [0, 0, d],
-            [w, 0, d],
-            [0, h, d],
-            [w, h, d],
-        ]
-        .map(|c| frame.project(c));
-        let min = |i: usize| corners.iter().map(|c| c[i]).min().unwrap_or(0);
-        let max = |i: usize| corners.iter().map(|c| c[i]).max().unwrap_or(0);
-        frame.offset = [min(0), min(1)];
+        let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+            let pick = |axis: usize, bit: usize| {
+                if i >> bit & 1 == 0 {
+                    min[axis]
+                } else {
+                    max[axis]
+                }
+            };
+            frame.project([pick(0, 0), pick(1, 1), pick(2, 2)])
+        });
+        let low = |i: usize| corners.iter().map(|c| c[i]).min().unwrap_or(0);
+        let high = |i: usize| corners.iter().map(|c| c[i]).max().unwrap_or(0);
+        frame.offset = [low(0), low(1)];
         let side = |span: i64| {
             let pixels = span.div_euclid(SUBPIXEL) + i64::from(span % SUBPIXEL != 0);
             pixels.clamp(1, u32::MAX as i64) as u32
         };
-        frame.width = side(max(0) - min(0));
-        frame.height = side(max(1) - min(1));
+        frame.width = side(high(0) - low(0));
+        frame.height = side(high(1) - low(1));
         frame
     }
 
-    /// `(x right, y down, depth toward the viewer)` of a voxel corner, before the
-    /// offset: exact integers.
-    fn project(&self, c: [i32; 3]) -> Vertex {
-        let [x, y, z] = c.map(i64::from);
-        let [a, b, e] = self.step;
-        match self.view {
-            View::Front => [x * a, -y * a, z * DEPTH],
-            View::Right => [-z * a, -y * a, x * DEPTH],
-            View::Top => [x * a, z * a, y * DEPTH],
-            View::Iso => [(x - z) * a, (x + z) * b - y * e, (x + y + z) * DEPTH],
-        }
+    /// `(x right, y down, depth toward the viewer)` of a point in units, before the
+    /// offset. Whole units give exact integers.
+    fn project(&self, c: [f32; 3]) -> Vertex {
+        let [a, b, e] = self.step.map(|s| s as f64);
+        let [x, y, z] = c.map(f64::from);
+        let d = DEPTH as f64;
+        let p = match self.view {
+            View::Front => [x * a, -y * a, z * d],
+            View::Right => [-z * a, -y * a, x * d],
+            View::Top => [x * a, z * a, y * d],
+            View::Iso => [(x - z) * a, (x + z) * b - y * e, (x + y + z) * d],
+        };
+        p.map(|v| v.round() as i64)
     }
 
-    fn vertex(&self, c: [i32; 3]) -> Vertex {
+    fn vertex(&self, c: [f32; 3]) -> Vertex {
         let p = self.project(c);
         [p[0] - self.offset[0], p[1] - self.offset[1], p[2]]
     }
@@ -149,25 +153,43 @@ impl Frame {
             View::Iso => positive,
         }
     }
+
+    /// Whether a face with unit normal `n` faces the camera.
+    fn facing(&self, n: [f32; 3]) -> bool {
+        match self.view {
+            View::Front => n[2] > 0.0,
+            View::Right => n[0] > 0.0,
+            View::Top => n[1] > 0.0,
+            View::Iso => n[0] + n[1] + n[2] > 0.0,
+        }
+    }
 }
 
 /// The color of a face whose normal is `axis`, `positive` or not, lit.
 fn shade(color: Color, axis: usize, positive: bool) -> Color {
     let n = if positive { 1.0 } else { -1.0 };
-    let light = AMBIENT + DIFFUSE * (LIGHT[axis] * n).max(0.0);
+    lit(color, (LIGHT[axis] * n).max(0.0))
+}
+
+/// The color of a face with unit normal `n`, lit.
+fn shade_normal(color: Color, n: [f32; 3]) -> Color {
+    let dot = n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2];
+    lit(color, dot.max(0.0))
+}
+
+fn lit(color: Color, diffuse: f32) -> Color {
+    let light = AMBIENT + DIFFUSE * diffuse;
     let factor = (light * 256.0).round() as u32;
     let lit = |c: u8| ((c as u32 * factor + 128) >> 8).min(255) as u8;
     Color::rgba(lit(color.r), lit(color.g), lit(color.b), color.a)
 }
 
-/// Draws one view of a model's rectangles into a new image.
-fn render(
-    frame: &Frame,
-    opaque: &[Quad],
-    clear: &[Quad],
-    palette: &Palette,
-    limits: &Limits,
-) -> Result<Image> {
+/// A triangle in units with its lit color.
+type Lit = ([[f32; 3]; 3], Color);
+
+/// Draws one view of a model's triangles into a new image: `opaque` first, then
+/// `clear` blended at each pixel from the farthest to the nearest.
+fn render(frame: &Frame, opaque: &[Lit], clear: &[Lit], limits: &Limits) -> Result<Image> {
     let mut image = Image::new_with(frame.width, frame.height, limits)?;
     image.fill_rect(0, 0, frame.width, frame.height, FRAME);
     let mut canvas = Canvas::new(image).ok_or_else(|| {
@@ -179,50 +201,100 @@ fn render(
             ),
         )
     })?;
-    let color = |q: &Quad| {
-        let c = palette
-            .keys
-            .get(q.cell as usize - 1)
-            .map_or(Color::TRANSPARENT, |&(_, c)| c);
-        shade(c, q.axis, q.positive)
-    };
-    let triangles = |q: &Quad| {
-        let v = q.corners.map(|c| frame.vertex(c));
-        [[v[0], v[1], v[2]], [v[0], v[2], v[3]]]
-    };
-    for q in opaque.iter().filter(|q| frame.faces(q.axis, q.positive)) {
-        for t in triangles(q) {
-            canvas.opaque(t, color(q));
-        }
+    for (t, color) in opaque {
+        canvas.opaque(t.map(|c| frame.vertex(c)), *color);
     }
-    // Translucent faces after the opaque ones, blended at each pixel from the
-    // farthest to the nearest.
     // Translucent layers are bounded like the pixels of an image, and never past what
     // the platform can allocate, so that deep stacks of glass cannot exhaust memory.
     let max_fragments = usize::try_from(limits.max_image_pixels)
         .unwrap_or(usize::MAX)
         .min(isize::MAX as usize / (2 * std::mem::size_of::<crate::raster::Fragment>()));
     let mut fragments = Vec::new();
-    for q in clear.iter().filter(|q| frame.faces(q.axis, q.positive)) {
-        for t in triangles(q) {
-            if !canvas.fragments(t, color(q), &mut fragments, max_fragments) {
-                return Err(Error::new(
-                    ErrorCode::LimitExceeded,
-                    format!(
-                        "A view has more translucent fragments than the limit of {} pixels",
-                        limits.max_image_pixels
-                    ),
-                ));
-            }
+    for (t, color) in clear {
+        if !canvas.fragments(
+            t.map(|c| frame.vertex(c)),
+            *color,
+            &mut fragments,
+            max_fragments,
+        ) {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "A view has more translucent fragments than the limit of {} pixels",
+                    limits.max_image_pixels
+                ),
+            ));
         }
     }
     canvas.blend_fragments(fragments);
     Ok(canvas.image)
 }
 
+/// The triangles of a voxel model's rectangles that face `frame`'s camera.
+fn quad_triangles(frame: &Frame, quads: &[Quad], palette: &Palette) -> Vec<Lit> {
+    let mut out = Vec::new();
+    for q in quads.iter().filter(|q| frame.faces(q.axis, q.positive)) {
+        let c = palette
+            .keys
+            .get(q.cell as usize - 1)
+            .map_or(Color::TRANSPARENT, |&(_, c)| c);
+        let color = shade(c, q.axis, q.positive);
+        let v = q.corners.map(|c| c.map(|v| v as f32));
+        out.push(([v[0], v[1], v[2]], color));
+        out.push(([v[0], v[2], v[3]], color));
+    }
+    out
+}
+
+/// The triangles of a model of primitives that face `frame`'s camera.
+fn shape_triangles(
+    frame: &Frame,
+    triangles: &[Triangle],
+    model: &ShapeModel,
+    palette: &Palette,
+) -> Vec<Lit> {
+    triangles
+        .iter()
+        .filter(|t| frame.facing(t.normal))
+        .map(|t| {
+            let key = model.keys[t.key as usize];
+            let c = palette
+                .keys
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(Color::TRANSPARENT, |&(_, c)| c);
+            (t.corners, shade_normal(c, t.normal))
+        })
+        .collect()
+}
+
+/// A size in units as the label shows it: whole, or with up to two decimals.
+fn extent(v: f32) -> String {
+    let text = format!("{v:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// What a row of the sheet draws: a model's box in units, its label and its triangles.
+struct Row<'a> {
+    min: [f32; 3],
+    max: [f32; 3],
+    label: String,
+    model: Source<'a>,
+}
+
+fn too_many(name: &str, limits: &Limits) -> Error {
+    Error::new(
+        ErrorCode::LimitExceeded,
+        format!(
+            "Model `{name}` meshes to more triangles than the limit of {}",
+            limits.max_triangles
+        ),
+    )
+}
+
 /// The preview sheet of `models`: a row per model, its name above four views.
 pub(crate) fn sheet(
-    models: &[&VoxelModel],
+    models: &[Source],
     palettes: &[Palette],
     options: &PreviewOptions,
     limits: &Limits,
@@ -236,24 +308,44 @@ pub(crate) fn sheet(
     let mut rows = Vec::new();
     let (mut width, mut height) = (2 * MARGIN, MARGIN);
     for &model in models {
-        let frames = VIEWS.map(|v| Frame::new(v, model, options.scale));
+        let row = match model {
+            Source::Voxels(m) => Row {
+                min: [0.0; 3],
+                max: [m.size[0] as f32, m.size[2] as f32, m.size[1] as f32],
+                label: format!("{} {}x{}x{}", m.name, m.size[0], m.size[1], m.size[2]),
+                model,
+            },
+            Source::Shapes(m) => {
+                let (min, max) = m.bounds();
+                let label = format!(
+                    "{} {}x{}x{}",
+                    m.name,
+                    extent(max[0] - min[0]),
+                    extent(max[2] - min[2]),
+                    extent(max[1] - min[1])
+                );
+                Row {
+                    min,
+                    max,
+                    label,
+                    model,
+                }
+            }
+        };
+        let frames = VIEWS.map(|v| Frame::new(v, row.min, row.max, options.scale));
         // Each view is within the image limits before anything is drawn.
         for f in &frames {
             limits.check_image(f.width, f.height)?;
         }
-        let label = format!(
-            "{} {}x{}x{}",
-            model.name, model.size[0], model.size[1], model.size[2]
-        );
         let views_width = frames
             .iter()
             .fold(GAP * 3, |sum, f| sum.saturating_add(f.width));
-        let row_width = views_width.max(label_font::width(&label));
+        let row_width = views_width.max(label_font::width(&row.label));
         let row_height =
             label_font::HEIGHT + LABEL_GAP + frames.iter().map(|f| f.height).max().unwrap_or(1);
         width = width.max(row_width.saturating_add(2 * MARGIN));
         height = height.saturating_add(row_height + ROW_GAP);
-        rows.push((model, frames, label, row_height));
+        rows.push((row, frames, row_height));
     }
     let height = if rows.is_empty() {
         2 * MARGIN
@@ -263,25 +355,46 @@ pub(crate) fn sheet(
     let mut sheet = Image::new_with(width, height, limits)?;
     sheet.fill_rect(0, 0, width, height, BACKGROUND);
     let mut y = MARGIN;
-    for (model, frames, label, row_height) in rows {
-        label_font::draw(&mut sheet, MARGIN, y, &label, LABEL);
-        let palette = &palettes[model.palette];
-        let (opaque, clear, _) =
-            quads(model, palette, limits.max_triangles / 2).ok_or_else(|| {
-                Error::new(
-                    ErrorCode::LimitExceeded,
-                    format!(
-                        "Model `{}` meshes to more triangles than the limit of {}",
-                        model.name, limits.max_triangles
-                    ),
-                )
-            })?;
+    for (row, frames, row_height) in rows {
+        label_font::draw(&mut sheet, MARGIN, y, &row.label, LABEL);
         let mut x = MARGIN;
         let top = y + label_font::HEIGHT + LABEL_GAP;
+        // The model's faces, made once for its four views.
+        let (voxel_quads, shape_tris) = match row.model {
+            Source::Voxels(m) => {
+                let palette = &palettes[m.palette];
+                let (opaque, clear, _) = quads(m, palette, limits.max_triangles / 2)
+                    .ok_or_else(|| too_many(&m.name, limits))?;
+                (Some((opaque, clear)), None)
+            }
+            Source::Shapes(m) => {
+                let palette = &palettes[m.palette];
+                let tris = primitive::triangles(m, palette, limits.max_triangles)
+                    .ok_or_else(|| too_many(&m.name, limits))?;
+                (None, Some(tris))
+            }
+        };
         for frame in &frames {
-            let mut view = render(frame, &opaque, &clear, palette, limits)?;
+            let (opaque, clear) = match (row.model, &voxel_quads, &shape_tris) {
+                (Source::Voxels(m), Some((o, c)), _) => {
+                    let palette = &palettes[m.palette];
+                    (
+                        quad_triangles(frame, o, palette),
+                        quad_triangles(frame, c, palette),
+                    )
+                }
+                (Source::Shapes(m), _, Some((o, c))) => {
+                    let palette = &palettes[m.palette];
+                    (
+                        shape_triangles(frame, o, m, palette),
+                        shape_triangles(frame, c, m, palette),
+                    )
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            let mut view = render(frame, &opaque, &clear, limits)?;
             if frame.view == View::Top && options.grid {
-                grid(&mut view, model, options.scale);
+                grid(&mut view, row.min, row.max, options.scale);
             }
             copy(&mut sheet, &view, x, top);
             x += frame.width + GAP;
@@ -291,16 +404,23 @@ pub(crate) fn sheet(
     Ok(sheet)
 }
 
-/// Darkens the pixels on voxel boundaries of a top view, each pixel once.
-fn grid(view: &mut Image, model: &VoxelModel, scale: u32) {
-    let [w, d, _] = model.size;
-    let lines = |n: u32, size: u32| -> Vec<u32> {
-        let mut lines: Vec<u32> = (0..=n).map(|i| (i * scale).min(size - 1)).collect();
+/// Darkens the pixels on whole-unit lines of a top view of the box from `min` to
+/// `max`, each pixel once.
+fn grid(view: &mut Image, min: [f32; 3], max: [f32; 3], scale: u32) {
+    let lines = |lo: f32, hi: f32, size: u32| -> Vec<u32> {
+        let first = lo.ceil() as i64;
+        let last = hi.floor() as i64;
+        let mut lines: Vec<u32> = (first..=last)
+            .map(|k| {
+                let at = ((k as f64 - lo as f64) * scale as f64).round() as i64;
+                (at.max(0) as u32).min(size - 1)
+            })
+            .collect();
         lines.dedup();
         lines
     };
-    let columns = lines(w, view.width());
-    let rows = lines(d, view.height());
+    let columns = lines(min[0], max[0], view.width());
+    let rows = lines(min[2], max[2], view.height());
     for y in 0..view.height() {
         for x in 0..view.width() {
             if columns.binary_search(&x).is_ok() || rows.binary_search(&y).is_ok() {

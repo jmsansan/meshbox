@@ -24,6 +24,7 @@ mod oklab;
 mod palette;
 pub mod png;
 mod preview;
+mod primitive;
 mod raster;
 mod text;
 mod voxel;
@@ -37,6 +38,7 @@ pub use limits::Limits;
 pub use mesh::{Bounds, Mesh, MeshStats};
 pub use palette::{Palette, PaletteTexture};
 pub use preview::PreviewOptions;
+pub use primitive::ShapeModel;
 pub use voxel::VoxelModel;
 
 /// The README's Rust examples, compiled and run as doc tests.
