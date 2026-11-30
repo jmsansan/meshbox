@@ -1,7 +1,9 @@
 //! Binary glTF 2.0 (`.glb`), written with the crate's own JSON.
 //!
-//! One scene, one node per model at its origin, one mesh per model with POSITION,
-//! NORMAL, TEXCOORD_0 and `u32` indices. One opaque material samples the palette
+//! One scene with a node per model at its origin, and a mesh per model with
+//! POSITION, NORMAL, TEXCOORD_0 and `u32` indices. A part that uses another model is
+//! a child node with its own matrix that refers to that model's mesh, written once
+//! however many nodes share it. One opaque material samples the palette
 //! texture, embedded as PNG, with nearest filtering and clamped edges; translucent
 //! keys use a second material with `alphaMode: BLEND`. Nothing depends on the time
 //! or the platform, so the same document gives the same bytes.
@@ -19,10 +21,19 @@ const UNSIGNED_INT: u32 = 5125;
 const NEAREST: u32 = 9728;
 const CLAMP_TO_EDGE: u32 = 33071;
 
-/// A model to write: its name and its mesh.
+/// A mesh to write: its name and its data.
 pub(crate) struct Part<'a> {
     pub name: &'a str,
     pub mesh: &'a Mesh,
+}
+
+/// A node: its name, the index of its part in the parts written, its matrix when it
+/// is not the identity, and its children's indices among the nodes.
+pub(crate) struct Node<'a> {
+    pub name: &'a str,
+    pub part: usize,
+    pub matrix: Option<[f32; 16]>,
+    pub children: Vec<usize>,
 }
 
 /// The shortest decimal that reads back as `v`, as JSON takes it.
@@ -80,8 +91,31 @@ impl Writer {
     }
 }
 
-/// Writes `parts` and the palette texture `png` as one `.glb` file.
+/// Writes `parts` and the palette texture `png` as one `.glb` file, a node and a scene
+/// root per part.
 pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
+    let nodes: Vec<Node> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Node {
+            name: p.name,
+            part: i,
+            matrix: None,
+            children: Vec::new(),
+        })
+        .collect();
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    glb_tree(parts, &nodes, &roots, png)
+}
+
+/// Writes `parts`, the tree of `nodes` whose scene roots are `roots`, and the palette
+/// texture `png` as one `.glb` file. A part with no triangles has no mesh.
+pub(crate) fn glb_tree(
+    parts: &[Part],
+    tree: &[Node],
+    roots: &[usize],
+    png: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     let mut w = Writer {
         bin: Vec::new(),
         views: Vec::new(),
@@ -94,10 +128,10 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
     let opaque_material = any_opaque.then_some(0);
     let clear_material = any_clear.then_some(any_opaque as usize);
     let mut meshes = Vec::new();
-    let mut nodes = Vec::new();
+    // The index of each part's mesh among those written.
+    let mut mesh_of = Vec::with_capacity(parts.len());
     for part in parts {
         let mesh = part.mesh;
-        let mut node = format!("{{\"name\":{}", quote(part.name));
         if let Some(bounds) = mesh.bounds() {
             let floats = |values: &mut dyn Iterator<Item = f32>| -> Vec<u8> {
                 values.flat_map(f32::to_le_bytes).collect()
@@ -147,7 +181,24 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
                 quote(part.name),
                 primitives.join(",")
             ));
-            let _ = write!(node, ",\"mesh\":{}", meshes.len() - 1);
+            mesh_of.push(Some(meshes.len() - 1));
+        } else {
+            mesh_of.push(None);
+        }
+    }
+    let mut nodes = Vec::with_capacity(tree.len());
+    for n in tree {
+        let mut node = format!("{{\"name\":{}", quote(n.name));
+        if let Some(m) = mesh_of[n.part] {
+            let _ = write!(node, ",\"mesh\":{m}");
+        }
+        if let Some(matrix) = n.matrix {
+            let values: Vec<String> = matrix.iter().map(|&v| number(v)).collect();
+            let _ = write!(node, ",\"matrix\":[{}]", values.join(","));
+        }
+        if !n.children.is_empty() {
+            let list: Vec<String> = n.children.iter().map(|c| c.to_string()).collect();
+            let _ = write!(node, ",\"children\":[{}]", list.join(","));
         }
         node.push('}');
         nodes.push(node);
@@ -158,7 +209,7 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
         "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"meshbox {}\"}}",
         env!("CARGO_PKG_VERSION")
     );
-    let node_list: Vec<String> = (0..nodes.len()).map(|i| i.to_string()).collect();
+    let node_list: Vec<String> = roots.iter().map(|i| i.to_string()).collect();
     let _ = write!(
         json,
         ",\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}]",

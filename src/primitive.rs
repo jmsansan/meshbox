@@ -6,8 +6,10 @@
 //! IEEE 754 rounds exactly, never from the platform's `sin` and `cos`, so that a model
 //! gives the same bytes on every platform.
 
+use crate::document::Entry;
 use crate::mesh::Mesh;
 use crate::palette::{Palette, PaletteTexture};
+use crate::transform::Transform;
 use crate::{Error, ErrorCode, Limits, Result};
 
 /// The fewest and most segments around a cylinder, cone or sphere.
@@ -121,6 +123,29 @@ pub(crate) struct Shape {
     pub at: [f32; 3],
     /// The key of each group, in the order of [`Group::ALL`].
     pub keys: [u16; 7],
+    /// Where a turned, scaled or mirrored shape goes: its point `at` is moved to
+    /// `place.at` and the rest is mapped around it.
+    pub place: Option<Place>,
+}
+
+/// A part moved from where it is written: a point `p` of it goes to
+/// `at + transform(p - anchor)`, the anchor being the shape's `at` or the used model's
+/// origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub at: [f32; 3],
+    pub transform: Transform,
+}
+
+/// A part that uses another model: that model, its origin placed at `at` in units of
+/// the model that uses it, its own unit kept.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Use {
+    /// The part's name, or the used model's when the part has none.
+    pub name: String,
+    pub model: Entry,
+    pub at: [f32; 3],
+    pub transform: Transform,
 }
 
 /// A model made of primitives.
@@ -131,8 +156,12 @@ pub struct ShapeModel {
     pub(crate) origin: [f32; 3],
     pub(crate) unit: f32,
     pub(crate) shapes: Vec<Shape>,
+    /// The parts that use other models, in the order written.
+    pub(crate) uses: Vec<Use>,
     /// The palette keys the shapes use, in palette order.
     pub(crate) keys: Vec<char>,
+    /// The box around the shapes and the used models, in units.
+    pub(crate) bounds: ([f32; 3], [f32; 3]),
 }
 
 impl ShapeModel {
@@ -156,14 +185,21 @@ impl ShapeModel {
         self.palette
     }
 
-    /// How many primitives the model has.
+    /// How many primitives the model has, mirrored copies included.
     pub fn shape_count(&self) -> usize {
         self.shapes.len()
     }
 
-    /// The box around the model's shapes, in units: its minimum and maximum corners.
+    /// How many parts use another model, mirrored copies included.
+    pub fn use_count(&self) -> usize {
+        self.uses.len()
+    }
+
+    /// The box around the model's shapes and the models it uses, in units: its
+    /// minimum and maximum corners. Turned shapes and models count by the corners of
+    /// their own boxes, so the box may be larger than the faces.
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        bounds(&self.shapes)
+        self.bounds
     }
 }
 
@@ -352,14 +388,22 @@ fn faces(shape: &Shape) -> Vec<Face> {
         Kind::Plane([w, d]) => {
             let (x0, x1, z0, z1) = (ax, ax + w, az, az + d);
             // One-sided, so it keeps its own winding: it faces +Y.
-            return vec![face(
-                vec![[x0, ay, z0], [x0, ay, z1], [x1, ay, z1], [x1, ay, z0]],
-                Top,
-            )];
+            return place_faces(
+                shape,
+                vec![face(
+                    vec![[x0, ay, z0], [x0, ay, z1], [x1, ay, z1], [x1, ay, z0]],
+                    Top,
+                )],
+            );
         }
     };
     // Each shape is convex: a face that turns toward the shape's center is reversed.
-    let (min, max) = bounds(std::slice::from_ref(shape));
+    // In the shape's own place: a turned shape is turned after.
+    let local = Shape {
+        place: None,
+        ..shape.clone()
+    };
+    let (min, max) = bounds(std::slice::from_ref(&local));
     let center = [0, 1, 2].map(|i| (min[i] + max[i]) / 2.0);
     for f in &mut out {
         let n = cross_of(&f.corners);
@@ -373,7 +417,62 @@ fn faces(shape: &Shape) -> Vec<Face> {
             f.corners.reverse();
         }
     }
+    place_faces(shape, out)
+}
+
+/// `faces` of `shape`, moved where its place puts them.
+fn place_faces(shape: &Shape, mut out: Vec<Face>) -> Vec<Face> {
+    if let Some(place) = &shape.place {
+        for f in &mut out {
+            for c in &mut f.corners {
+                *c = placed(*c, shape.at, place);
+            }
+            if place.transform.flip {
+                f.corners.reverse();
+            }
+        }
+    }
     out
+}
+
+/// `c`, a point of a shape anchored at `anchor`, where `place` puts it.
+pub(crate) fn placed(c: [f32; 3], anchor: [f32; 3], place: &Place) -> [f32; 3] {
+    let v = place.transform.apply(sub(c, anchor));
+    [place.at[0] + v[0], place.at[1] + v[1], place.at[2] + v[2]]
+}
+
+/// The box around the eight corners of the box from `min` to `max`, each mapped by
+/// `f`.
+pub(crate) fn mapped_box(
+    min: [f32; 3],
+    max: [f32; 3],
+    f: impl Fn([f32; 3]) -> [f32; 3],
+) -> ([f32; 3], [f32; 3]) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for i in 0..8 {
+        let pick = |axis: usize| {
+            if i >> axis & 1 == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        };
+        let p = f([pick(0), pick(1), pick(2)]);
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    (lo, hi)
+}
+
+/// The union of two boxes.
+pub(crate) fn union(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    (
+        [0, 1, 2].map(|i| a.0[i].min(b.0[i])),
+        [0, 1, 2].map(|i| a.1[i].max(b.1[i])),
+    )
 }
 
 /// `segments` points around +Y through `center`, at height `y`, from +X toward +Z.
@@ -432,6 +531,10 @@ pub(crate) fn bounds(shapes: &[Shape]) -> ([f32; 3], [f32; 3]) {
                 [ax + radius, ay + radius, az + radius],
             ),
             Kind::Plane([w, d]) => ([ax, ay, az], [ax + w, ay, az + d]),
+        };
+        let (lo, hi) = match &shape.place {
+            Some(place) => mapped_box(lo, hi, |c| placed(c, shape.at, place)),
+            None => (lo, hi),
         };
         for i in 0..3 {
             min[i] = min[i].min(lo[i]);

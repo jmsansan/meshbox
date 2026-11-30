@@ -14,6 +14,15 @@
   and share their names: `Document::shape_models`, `Document::shape_model`,
   `Document::model_names` and `ShapeModel`. In `meshbox.json`, their `size` is
   `null`. The showcase gains a well made of every primitive.
+- Composed models (#19): a model's lines are parts, named with `part NAME` or not: a
+  primitive, or another model of either kind with `use=NAME at=x,y,z`, which keeps
+  its own unit. `rotate=x,y,z` turns a part by whole degrees about X, then Y, then Z
+  (quarter turns exact), `scale=` scales it, and `mirror x|y|z part=A as=B` adds a
+  reflected copy with its faces still facing out. A model's mesh merges the models it
+  uses; its glb writes each used model's mesh once, with a child node and a matrix
+  per use. Cycles are `Cycle`, nesting is bounded by `max_nesting`, and a glb has at
+  most 65536 nodes. `ShapeModel::use_count`, and `ShapeModel::bounds` counts the
+  models used.
 
 ## 0.1.0 (2026-11-27)
 

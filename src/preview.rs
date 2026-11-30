@@ -6,10 +6,10 @@
 //! meet, at a T-junction too, leave no crack, and the model's origin and unit do not
 //! change a pixel.
 
-use crate::document::Source;
+use crate::document::{Document, Entry, Source};
 use crate::mesher::{Quad, quads};
+use crate::model::{self, Tri};
 use crate::palette::Palette;
-use crate::primitive::{self, ShapeModel, Triangle};
 use crate::raster::{Canvas, SUBPIXEL, Vertex, blend};
 use crate::{Color, Error, ErrorCode, Image, Limits, Result, label_font};
 
@@ -247,24 +247,11 @@ fn quad_triangles(frame: &Frame, quads: &[Quad], palette: &Palette) -> Vec<Lit> 
 }
 
 /// The triangles of a model of primitives that face `frame`'s camera.
-fn shape_triangles(
-    frame: &Frame,
-    triangles: &[Triangle],
-    model: &ShapeModel,
-    palette: &Palette,
-) -> Vec<Lit> {
+fn shape_triangles(frame: &Frame, triangles: &[Tri]) -> Vec<Lit> {
     triangles
         .iter()
         .filter(|t| frame.facing(t.normal))
-        .map(|t| {
-            let key = model.keys[t.key as usize];
-            let c = palette
-                .keys
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map_or(Color::TRANSPARENT, |&(_, c)| c);
-            (t.corners, shade_normal(c, t.normal))
-        })
+        .map(|t| (t.corners, shade_normal(t.color, t.normal)))
         .collect()
 }
 
@@ -280,6 +267,7 @@ struct Row<'a> {
     max: [f32; 3],
     label: String,
     model: Source<'a>,
+    entry: Entry,
 }
 
 fn too_many(name: &str, limits: &Limits) -> Error {
@@ -294,8 +282,8 @@ fn too_many(name: &str, limits: &Limits) -> Error {
 
 /// The preview sheet of `models`: a row per model, its name above four views.
 pub(crate) fn sheet(
-    models: &[Source],
-    palettes: &[Palette],
+    doc: &Document,
+    models: &[Entry],
     options: &PreviewOptions,
     limits: &Limits,
 ) -> Result<Image> {
@@ -307,13 +295,16 @@ pub(crate) fn sheet(
     }
     let mut rows = Vec::new();
     let (mut width, mut height) = (2 * MARGIN, MARGIN);
-    for &model in models {
+    let palettes = &doc.palettes;
+    for &entry in models {
+        let model = doc.source(entry);
         let row = match model {
             Source::Voxels(m) => Row {
                 min: [0.0; 3],
                 max: [m.size[0] as f32, m.size[2] as f32, m.size[1] as f32],
                 label: format!("{} {}x{}x{}", m.name, m.size[0], m.size[1], m.size[2]),
                 model,
+                entry,
             },
             Source::Shapes(m) => {
                 let (min, max) = m.bounds();
@@ -329,6 +320,7 @@ pub(crate) fn sheet(
                     max,
                     label,
                     model,
+                    entry,
                 }
             }
         };
@@ -368,8 +360,7 @@ pub(crate) fn sheet(
                 (Some((opaque, clear)), None)
             }
             Source::Shapes(m) => {
-                let palette = &palettes[m.palette];
-                let tris = primitive::triangles(m, palette, limits.max_triangles)
+                let tris = model::triangles(doc, row.entry, limits.max_triangles)
                     .ok_or_else(|| too_many(&m.name, limits))?;
                 (None, Some(tris))
             }
@@ -383,12 +374,8 @@ pub(crate) fn sheet(
                         quad_triangles(frame, c, palette),
                     )
                 }
-                (Source::Shapes(m), _, Some((o, c))) => {
-                    let palette = &palettes[m.palette];
-                    (
-                        shape_triangles(frame, o, m, palette),
-                        shape_triangles(frame, c, m, palette),
-                    )
+                (Source::Shapes(_), _, Some((o, c))) => {
+                    (shape_triangles(frame, o), shape_triangles(frame, c))
                 }
                 _ => (Vec::new(), Vec::new()),
             };
