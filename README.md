@@ -40,7 +40,8 @@ made of primitives.
 | Imports through a loader, in memory and in WebAssembly | Available |
 | Command-line tool: `check` and `render` | Available |
 | Low-poly primitives with per-face keys | Available |
-| Composition and modifiers | Planned (0.2) |
+| Composed models: parts, turns, mirrors and reuse | Available |
+| Modifiers | Planned (0.2) |
 | Heightmap terrain | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
@@ -163,7 +164,7 @@ palette house
 
 model wall palette=house unit=0.0625
   box      size=12x8x10 key=w top=r
-  wedge    size=14x5x12 at=-1,10,-1 key=r
+  wedge    size=14x10x5 at=-1,10,-1 key=r
   cylinder radius=1.5 height=6 segments=8 at=9,10,3 key=s
 ```
 
@@ -190,6 +191,58 @@ meters (default `1/16`). Sizes are decimals; `WxDxH` is the width (along +X), de
 - `origin=x,y,z` is the pivot in units (default: the middle of the base of the box
   around the shapes). Voxel models and models of primitives share one space of
   names.
+
+### Composed models
+
+```meshbox
+palette house
+  w #c8b090
+  r #8a3324
+  d #5a3a20
+  y #f0d060
+
+voxels door 2x1x3 palette=house
+  level 0
+    dd
+  level 1
+    dd
+  level 2
+    dd
+
+model lamp palette=house unit=0.0625
+  cylinder radius=0.25 height=2 segments=6 key=d
+  sphere radius=0.5 at=0,2.5,0 key=y
+
+model cottage palette=house unit=0.0625
+  part walls   box size=12x10x8 key=w
+  part roof    prism size=14x12x5 at=-1,8,-1 key=r
+  part door    use=door at=6,0,10.5
+  part lamp    use=lamp at=2,4,10 rotate=30,0,0
+  mirror x part=lamp as=lamp_right
+```
+
+A model's lines are its parts: a primitive, or another model with `use=NAME`, of
+voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
+
+- `at=x,y,z` places the used model's origin, in this model's units; the used model
+  keeps its own `unit=`, so a prop is the same size wherever it is used. A
+  primitive's `at=` keeps its meaning from the table above.
+- `rotate=x,y,z` turns a part by whole degrees (-360 to 360) about X, then Y, then Z,
+  each counter-clockwise seen from that axis's positive end, around its `at=`.
+  Quarter turns are exact; other angles come from the crate's own series, the same
+  bits everywhere.
+- `scale=s` or `scale=x,y,z` scales a part (more than 0, at most 1024) before it is
+  turned. A negative scale is an error; `mirror x|y|z part=A as=B` adds a copy of the
+  part `A`, written before it, reflected across the plane through the model's origin,
+  with its faces still facing out.
+- The default origin is the middle of the base of the box around the parts, mirrored
+  copies aside.
+- A model's mesh (`Document::mesh`, `Export::meshes`) merges the meshes of the
+  models it uses where its parts put them, its own shapes' opaque triangles first. In
+  a glb, each part that uses a model is instead a child node with its own `matrix`
+  that refers to that model's mesh, written once however many parts use it.
+- A model that uses itself, directly or not, is a `Cycle` error; nesting is bounded
+  by `max_nesting`, and one glb has at most 65536 nodes.
 
 ### Imports
 
@@ -344,12 +397,12 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 | `max_vertices` | 4194304 | Vertices of all meshes together |
 | `max_image_side` | 8192 | Side of any image created |
 | `max_image_pixels` | 16777216 | Pixels of any image created |
-| `max_nesting` | 32 | Depth of `from=` chains, and of imports to reach a file the first time (at most 256 for imports) |
+| `max_nesting` | 32 | Depth of `from=` chains, of models used in models, and of imports to reach a file the first time (at most 256 for imports) |
 
 ## Limitations
 
-- Composition, terrain, generators, animation and materials are planned (see the
-  table above). Primitives cannot yet be rotated or reused across models.
+- Modifiers, terrain, generators, animation and materials are planned (see the
+  table above). Rotations are whole degrees.
 - Faces are flat colors from the palette texture; there are no smooth normals,
   ambient occlusion or per-key materials yet.
 - Greedy meshing is fast, not minimal, and leaves T-junctions where large and small

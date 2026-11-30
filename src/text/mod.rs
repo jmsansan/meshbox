@@ -1052,76 +1052,8 @@ impl<'a> Parser<'a, '_> {
                 keys,
             });
         }
-        let mut shape_models = Vec::new();
-        let mut kept_shapes: Vec<Option<usize>> = vec![None; self.shape_models.len()];
-        for (def_index, def) in self.shape_models.iter().enumerate() {
-            if repeated.contains(&(true, def_index)) {
-                continue;
-            }
-            let Some(&p) = index.get(def.palette.text) else {
-                if !written.contains(def.palette.text) {
-                    self.errors.push(def.palette.error(
-                        ErrorCode::UnknownName,
-                        format!("Unknown palette `{}`", def.palette.text),
-                    ));
-                }
-                continue;
-            };
-            let palette = &kept[p];
-            // The keys the shapes use, in palette order, each once.
-            let mut used = vec![false; palette.keys.len()];
-            let mut ok = true;
-            for shape in &def.shapes {
-                for t in shape.keys {
-                    let key = t.text.chars().next().unwrap_or('.');
-                    match palette.keys.iter().position(|&(k, _)| k == key) {
-                        Some(i) => used[i] = true,
-                        None => {
-                            if self.errors.keeps(Some(t.pos)) {
-                                self.errors.push(shapes::unknown_key(t, &palette.name));
-                            }
-                            ok = false;
-                        }
-                    }
-                }
-            }
-            if !ok {
-                continue;
-            }
-            let keys: Vec<char> = palette
-                .keys
-                .iter()
-                .zip(&used)
-                .filter(|(_, u)| **u)
-                .map(|(&(k, _), _)| k)
-                .collect();
-            let resolved: Vec<crate::primitive::Shape> = def
-                .shapes
-                .iter()
-                .map(|s| crate::primitive::Shape {
-                    kind: s.kind,
-                    at: s.at,
-                    keys: s.keys.map(|t| {
-                        let key = t.text.chars().next().unwrap_or('.');
-                        keys.iter().position(|&k| k == key).unwrap_or(0) as u16
-                    }),
-                })
-                .collect();
-            // The pivot defaults to the middle of the base of the shapes' box.
-            let (min, max) = crate::primitive::bounds(&resolved);
-            let origin =
-                def.origin
-                    .unwrap_or([(min[0] + max[0]) / 2.0, min[1], (min[2] + max[2]) / 2.0]);
-            kept_shapes[def_index] = Some(shape_models.len());
-            shape_models.push(crate::primitive::ShapeModel {
-                name: def.name.text.to_owned(),
-                palette: p,
-                origin,
-                unit: def.unit,
-                shapes: resolved,
-                keys,
-            });
-        }
+        let (shape_models, kept_shapes) =
+            self.resolve_shapes(&index, &kept, &written, &repeated, &kept_voxels, &models);
         let order = self
             .order
             .iter()

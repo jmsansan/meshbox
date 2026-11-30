@@ -1,9 +1,10 @@
 use crate::mesh::Mesh;
+use crate::model::{self, Built, Tree};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
-use crate::primitive::{self, ShapeModel};
+use crate::primitive::ShapeModel;
 use crate::voxel::VoxelModel;
-use crate::{Error, ErrorCode, Image, Limits, Result, gltf, mesher, png, text};
+use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
 
 /// A parsed meshbox file: its palettes and its models.
 ///
@@ -26,7 +27,7 @@ pub struct Document {
 }
 
 /// A model of a document by kind and index.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Entry {
     Voxels(usize),
     Shapes(usize),
@@ -44,19 +45,6 @@ impl<'a> Source<'a> {
         match self {
             Source::Voxels(m) => &m.name,
             Source::Shapes(m) => &m.name,
-        }
-    }
-
-    fn mesh(
-        &self,
-        palettes: &[Palette],
-        texture: Option<&PaletteTexture>,
-        limits: &Limits,
-        vertices: &mut u64,
-    ) -> Result<Mesh> {
-        match self {
-            Source::Voxels(m) => mesher::mesh(m, palettes, texture, limits, vertices),
-            Source::Shapes(m) => primitive::mesh(m, palettes, texture, limits, vertices),
         }
     }
 }
@@ -152,10 +140,14 @@ impl Document {
     }
 
     fn sources(&self) -> impl Iterator<Item = Source<'_>> {
-        self.order.iter().map(|e| match *e {
+        self.order.iter().map(|&e| self.source(e))
+    }
+
+    pub(crate) fn source(&self, e: Entry) -> Source<'_> {
+        match e {
             Entry::Voxels(i) => Source::Voxels(&self.models[i]),
             Entry::Shapes(i) => Source::Shapes(&self.shape_models[i]),
-        })
+        }
     }
 
     /// The palette texture that every model shares, within the default [`Limits`];
@@ -174,11 +166,13 @@ impl Document {
         self.mesh_with(name, &Limits::default())
     }
 
-    /// The mesh of the model named `name`, within `limits`.
+    /// The mesh of the model named `name`, within `limits`: the models it uses
+    /// included, merged in where its parts put them. The vertex limit counts the
+    /// meshes of the models it uses too.
     pub fn mesh_with(&self, name: &str, limits: &Limits) -> Result<Mesh> {
-        let model = self.find(name)?;
+        let e = self.find(name)?;
         let texture = self.palette_texture_with(limits)?;
-        model.mesh(&self.palettes, texture.as_ref(), limits, &mut 0)
+        Ok(model::build(self, &[e], texture.as_ref(), limits, &mut 0)?.take(e))
     }
 
     /// The model named `name` as binary glTF, with the palette texture embedded when
@@ -187,19 +181,10 @@ impl Document {
         self.glb_with(name, &Limits::default())
     }
 
-    /// The model named `name` as binary glTF, within `limits`.
+    /// The model named `name` as binary glTF, within `limits`. A part that uses
+    /// another model is a child node that shares that model's mesh.
     pub fn glb_with(&self, name: &str, limits: &Limits) -> Result<Vec<u8>> {
-        let model = self.find(name)?;
-        let texture = self.palette_texture_with(limits)?;
-        let mesh = model.mesh(&self.palettes, texture.as_ref(), limits, &mut 0)?;
-        let png = texture.map(|t| png::encode(t.image()));
-        gltf::glb(
-            &[gltf::Part {
-                name: model.name(),
-                mesh: &mesh,
-            }],
-            png.as_deref(),
-        )
+        self.export_models_with(&[name], limits)?.glb(name)
     }
 
     /// Every model meshed, with the palette texture encoded once, within the default
@@ -222,15 +207,19 @@ impl Document {
             .iter()
             .map(|&name| self.find(name))
             .collect::<Result<Vec<_>>>()?;
+        let mut trees = Vec::with_capacity(selected.len());
+        for &e in &selected {
+            trees.push(model::tree(self, e)?);
+        }
         let texture = self.palette_texture_with(limits)?;
         let png = texture.as_ref().map(|t| png::encode(t.image()));
-        let mut vertices = 0;
-        let mut models = Vec::with_capacity(selected.len());
-        for model in selected {
-            let mesh = model.mesh(&self.palettes, texture.as_ref(), limits, &mut vertices)?;
-            models.push((model.name().to_owned(), mesh));
-        }
-        Ok(Export { models, png })
+        let built = model::build(self, &selected, texture.as_ref(), limits, &mut 0)?;
+        let models = selected
+            .iter()
+            .zip(trees)
+            .map(|(&e, tree)| (self.source(e).name().to_owned(), e, tree))
+            .collect();
+        Ok(Export { models, built, png })
     }
 
     /// The preview sheet of every model, within the default [`Limits`]: a row per
@@ -258,12 +247,14 @@ impl Document {
             .iter()
             .map(|&name| self.find(name))
             .collect::<Result<Vec<_>>>()?;
-        preview::sheet(&models, &self.palettes, options, limits)
+        preview::sheet(self, &models, options, limits)
     }
 
-    fn find(&self, name: &str) -> Result<Source<'_>> {
-        self.sources()
-            .find(|s| s.name() == name)
+    fn find(&self, name: &str) -> Result<Entry> {
+        self.order
+            .iter()
+            .copied()
+            .find(|&e| self.source(e).name() == name)
             .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`")))
     }
 }
@@ -319,7 +310,9 @@ pub fn check_with_loader(
 /// ```
 #[derive(Clone, Debug)]
 pub struct Export {
-    models: Vec<(String, Mesh)>,
+    /// Each model exported: its name, and its glb tree when it uses other models.
+    models: Vec<(String, Entry, Option<Tree>)>,
+    built: Built,
     png: Option<Vec<u8>>,
 }
 
@@ -328,7 +321,9 @@ impl Export {
     /// [`Document::export`], the order of the names for
     /// [`Document::export_models_with`].
     pub fn meshes(&self) -> impl Iterator<Item = (&str, &Mesh)> {
-        self.models.iter().map(|(n, m)| (n.as_str(), m))
+        self.models
+            .iter()
+            .map(|(n, e, _)| (n.as_str(), self.built.whole(*e)))
     }
 
     /// The palette texture as PNG, if the document has one.
@@ -340,19 +335,47 @@ impl Export {
     /// [`Export::meshes`]. Each file is built when the iterator reaches it, so that
     /// writing them one by one keeps one in memory at a time.
     pub fn glb_files(&self) -> impl Iterator<Item = Result<(String, Vec<u8>)>> + '_ {
-        self.models.iter().map(|(name, mesh)| {
-            let bytes = gltf::glb(&[gltf::Part { name, mesh }], self.png.as_deref())?;
-            Ok((format!("model-{name}.glb"), bytes))
+        self.models.iter().map(|model| {
+            let bytes = self.write(model)?;
+            Ok((format!("model-{}.glb", model.0), bytes))
         })
     }
 
     /// The model named `name` as binary glTF.
     pub fn glb(&self, name: &str) -> Result<Vec<u8>> {
-        let (name, mesh) =
-            self.models.iter().find(|(n, _)| n == name).ok_or_else(|| {
-                Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`"))
-            })?;
-        gltf::glb(&[gltf::Part { name, mesh }], self.png.as_deref())
+        let model = self
+            .models
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`")))?;
+        self.write(model)
+    }
+
+    fn write(&self, (name, e, tree): &(String, Entry, Option<Tree>)) -> Result<Vec<u8>> {
+        let png = self.png.as_deref();
+        let Some(tree) = tree else {
+            let mesh = self.built.whole(*e);
+            return gltf::glb(&[gltf::Part { name, mesh }], png);
+        };
+        let parts: Vec<gltf::Part> = tree
+            .parts
+            .iter()
+            .map(|(name, e)| gltf::Part {
+                name,
+                mesh: self.built.own(*e),
+            })
+            .collect();
+        let nodes: Vec<gltf::Node> = tree
+            .nodes
+            .iter()
+            .map(|n| gltf::Node {
+                name: &n.name,
+                part: n.part,
+                matrix: n.matrix,
+                children: n.children.clone(),
+            })
+            .collect();
+        gltf::glb_tree(&parts, &nodes, &[0], png)
     }
 }
 

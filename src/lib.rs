@@ -20,6 +20,7 @@ mod label_font;
 mod limits;
 mod mesh;
 mod mesher;
+mod model;
 mod oklab;
 mod palette;
 pub mod png;
@@ -27,6 +28,7 @@ mod preview;
 mod primitive;
 mod raster;
 mod text;
+mod transform;
 mod voxel;
 
 pub use document::{
