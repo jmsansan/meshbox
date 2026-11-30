@@ -1,5 +1,6 @@
 //! The text format: definitions parsed from lines of words, then resolved.
 
+mod derive;
 mod import;
 pub(crate) mod lex;
 mod shapes;
@@ -91,6 +92,7 @@ pub(crate) fn parse(
         palettes: Vec::new(),
         models: Vec::new(),
         shape_models: Vec::new(),
+        derived: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -182,13 +184,22 @@ struct Parser<'a, 'l> {
     palettes: Vec<PaletteDef<'a>>,
     models: Vec<ModelDef<'a>>,
     shape_models: Vec<shapes::ShapeModelDef<'a>>,
-    /// The models in definition order: whether each is of primitives, and its index.
-    order: Vec<(bool, usize)>,
+    derived: Vec<derive::DerivedDef<'a>>,
+    /// The models in definition order.
+    order: Vec<Def>,
     definitions: usize,
     /// The names of the files of the parse, for messages.
     names: &'l [String],
     /// Voxels of the models parsed so far, empty ones included.
     voxels: u64,
+}
+
+/// A model's definition: its kind and its index among the definitions of that kind.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Def {
+    Voxels(usize),
+    Shapes(usize),
+    Derived(usize),
 }
 
 /// The name and the arguments of a definition's first line.
@@ -437,6 +448,9 @@ impl<'a> Parser<'a, '_> {
     fn definition(&mut self, node: &Node<'a>) -> Parsed<()> {
         match node.keyword() {
             "palette" => self.palette(node),
+            "voxels" | "model" if node.line.tokens.get(2).is_some_and(|t| t.text == "=") => {
+                self.derived(node, node.keyword() == "voxels")
+            }
             "voxels" => self.voxels(node),
             "model" => self.shape_model(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
@@ -882,7 +896,7 @@ impl<'a> Parser<'a, '_> {
             unit,
             levels,
         });
-        self.order.push((false, self.models.len() - 1));
+        self.order.push(Def::Voxels(self.models.len() - 1));
         Ok(())
     }
 
@@ -950,28 +964,23 @@ impl<'a> Parser<'a, '_> {
                 kept.push(p);
             }
         }
-        let mut models: Vec<VoxelModel> = Vec::new();
-        // Names are one space for both kinds of model, checked in definition order.
+        // Names are one space for every kind of model, checked in definition order.
         let mut names: HashMap<&str, Position> = HashMap::new();
-        let mut repeated: HashSet<(bool, usize)> = HashSet::new();
-        for &(shaped, i) in &self.order {
-            let name = if shaped {
-                self.shape_models[i].name
-            } else {
-                self.models[i].name
-            };
+        let mut repeated: HashSet<Def> = HashSet::new();
+        for &def in &self.order {
+            let name = self.def_name(def);
             if let Some(&first) = names.get(name.text) {
                 self.errors
                     .push(duplicate(name, "Model", first, self.names));
-                repeated.insert((shaped, i));
+                repeated.insert(def);
             } else {
                 names.insert(name.text, name.pos);
             }
         }
         let written: HashSet<&str> = self.palettes.iter().map(|d| d.name.text).collect();
-        let mut kept_voxels: Vec<Option<usize>> = vec![None; self.models.len()];
+        let mut voxel_models: Vec<Option<VoxelModel>> = vec![None; self.models.len()];
         for (def_index, def) in self.models.iter().enumerate() {
-            if repeated.contains(&(false, def_index)) {
+            if repeated.contains(&Def::Voxels(def_index)) {
                 continue;
             }
             let Some(&p) = index.get(def.palette.text) else {
@@ -1041,8 +1050,7 @@ impl<'a> Parser<'a, '_> {
             let origin =
                 def.origin
                     .unwrap_or([def.size[0] as f32 / 2.0, 0.0, def.size[1] as f32 / 2.0]);
-            kept_voxels[def_index] = Some(models.len());
-            models.push(VoxelModel {
+            voxel_models[def_index] = Some(VoxelModel {
                 name: def.name.text.to_owned(),
                 size: def.size,
                 palette: p,
@@ -1052,24 +1060,22 @@ impl<'a> Parser<'a, '_> {
                 keys,
             });
         }
-        let (shape_models, kept_shapes) =
-            self.resolve_shapes(&index, &kept, &written, &repeated, &kept_voxels, &models);
-        let order = self
-            .order
-            .iter()
-            .filter_map(|&(shaped, i)| {
-                if shaped {
-                    kept_shapes[i].map(crate::document::Entry::Shapes)
-                } else {
-                    kept_voxels[i].map(crate::document::Entry::Voxels)
-                }
-            })
-            .collect();
+        let (models, shape_models, order) =
+            self.resolve_models(&index, &kept, &written, &repeated, voxel_models);
         Document {
             palettes: kept,
             models,
             shape_models,
             order,
+        }
+    }
+
+    /// The name of a model's definition.
+    fn def_name(&self, def: Def) -> Token<'a> {
+        match def {
+            Def::Voxels(i) => self.models[i].name,
+            Def::Shapes(i) => self.shape_models[i].name,
+            Def::Derived(i) => self.derived[i].name,
         }
     }
 

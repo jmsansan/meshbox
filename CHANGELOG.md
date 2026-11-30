@@ -23,6 +23,13 @@
   per use. Cycles are `Cycle`, nesting is bounded by `max_nesting`, and a glb has at
   most 65536 nodes. `ShapeModel::use_count`, and `ShapeModel::bounds` counts the
   models used.
+- Derived models (#20): `model NAME = SOURCE:modifier:...`, or `voxels NAME = ...`
+  for a voxel source, applies modifiers from left to right. Every model takes
+  `flip_x|y|z`, `rotate_x|y|z(90|180|270)` about its origin, `scale(n)` of its unit,
+  `offset(x,y,z)`, `recolor(PALETTE)` and `swap(a,b)`; voxel models also take
+  `hollow`, `pad(n)`, `crop` and `outline(KEY)`. Derivations and `use=` share one
+  graph: cycles are `Cycle`, depth is bounded by `max_nesting`, and derived voxels
+  count toward `max_voxels`.
 
 ## 0.1.0 (2026-11-27)
 

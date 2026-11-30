@@ -41,7 +41,7 @@ made of primitives.
 | Command-line tool: `check` and `render` | Available |
 | Low-poly primitives with per-face keys | Available |
 | Composed models: parts, turns, mirrors and reuse | Available |
-| Modifiers | Planned (0.2) |
+| Derived models and modifiers | Available |
 | Heightmap terrain | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
@@ -244,6 +244,65 @@ voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
 - A model that uses itself, directly or not, is a `Cycle` error; nesting is bounded
   by `max_nesting`, and one glb has at most 65536 nodes.
 
+### Derived models
+
+```meshbox
+palette house
+  w #c8b090
+  d #5a3a20
+  k #202020
+palette night from=house
+  w #303848
+
+voxels door 2x1x3 palette=house
+  level 0
+    dd
+  level 1
+    dd
+  level 2
+    dd
+
+model hut palette=house unit=0.0625
+  box size=8x8x6 key=w
+  use=door at=4,0,8
+
+model hut_night  = hut:recolor(night)
+model hut_big    = hut:rotate_y(90):scale(2)
+voxels door_trim = door:outline(k)
+```
+
+`model NAME = SOURCE:modifier:modifier` makes a model from another, with the
+modifiers applied from left to right; the new model is of the source's kind.
+`voxels NAME = ...` says that the source must be a voxel model. A derivation is one
+word, without spaces around its `:`, and has at most 16 modifiers.
+
+For every model:
+
+- `flip_x`, `flip_y`, `flip_z` mirror it across the plane through its origin; faces
+  keep facing out.
+- `rotate_x(D)`, `rotate_y(D)`, `rotate_z(D)` turn it about its origin by 90, 180 or
+  270 degrees, counter-clockwise seen from the axis's positive end, as `rotate=` does.
+- `scale(n)` multiplies its unit by `n` (more than 0, at most 1024), so the models it
+  uses grow with it; the unit stays within 1/65536 to 1024 meters.
+- `offset(x,y,z)` moves it by that many units from its origin.
+- `recolor(PALETTE)` gives it another palette, which must have every key it uses.
+- `swap(a,b)` exchanges two keys of its palette.
+
+A voxel model's flips and turns move its voxels and its origin together; voxels of
+a fully transparent key are empty. For a model of primitives, `recolor` and `swap`
+change its own shapes, not the models it uses. For voxel models only:
+
+- `hollow` empties the voxels whose six neighbors are all opaque.
+- `pad(n)` adds `n` empty voxels on every side.
+- `crop` shrinks the box to its solid voxels; an empty model is an error.
+- `outline(KEY)` adds a one-voxel shell of `KEY` around the model: every empty voxel
+  next to a solid one, by a face, in a box one voxel larger on every side.
+
+`pad`, `crop` and `outline` keep the voxels where they are: the origin moves with
+the box. A derivation that reaches back to itself, through other derivations or
+`use=`, is a `Cycle` error; chains are bounded by `max_nesting`, and derived voxels
+count toward `max_voxels`.
+
 ### Imports
 
 ```text
@@ -397,11 +456,11 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 | `max_vertices` | 4194304 | Vertices of all meshes together |
 | `max_image_side` | 8192 | Side of any image created |
 | `max_image_pixels` | 16777216 | Pixels of any image created |
-| `max_nesting` | 32 | Depth of `from=` chains, of models used in models, and of imports to reach a file the first time (at most 256 for imports) |
+| `max_nesting` | 32 | Depth of `from=` chains, of models used in models or derived from models, and of imports to reach a file the first time (at most 256 for imports) |
 
 ## Limitations
 
-- Modifiers, terrain, generators, animation and materials are planned (see the
+- Terrain, generators, animation and materials are planned (see the
   table above). Rotations are whole degrees.
 - Faces are flat colors from the palette texture; there are no smooth normals,
   ambient occlusion or per-key materials yet.
