@@ -489,7 +489,7 @@ fn render(
     let invalid = |e: Error| (e, EXIT_INVALID, Vec::new());
     let names: Vec<&str> = match &options.model {
         Some(name) => {
-            if document.model(name).is_none() {
+            if !document.model_names().contains(&name.as_str()) {
                 return Err(invalid(Error::new(
                     ErrorCode::UnknownName,
                     format!("Unknown model `{name}`"),
@@ -497,7 +497,7 @@ fn render(
             }
             vec![name.as_str()]
         }
-        None => document.models().iter().map(|m| m.name()).collect(),
+        None => document.model_names(),
     };
     // On a file system that ignores case, two such names would write one file.
     let mut seen: HashMap<String, &str> = HashMap::new();
@@ -535,9 +535,13 @@ fn render(
     let models_json: Vec<String> = export
         .meshes()
         .filter(|(n, _)| names.contains(n))
-        .filter_map(|(name, mesh)| {
-            let model = document.model(name)?;
-            Some(model_json(model, &format!("model-{name}.glb"), mesh))
+        .map(|(name, mesh)| {
+            let file = format!("model-{name}.glb");
+            match (document.model(name), document.shape_model(name)) {
+                (Some(m), _) => model_json(name, Some(m.size()), m.origin(), m.unit(), &file, mesh),
+                (None, Some(m)) => model_json(name, None, m.origin(), m.unit(), &file, mesh),
+                (None, None) => model_json(name, None, [0.0; 3], 1.0, &file, mesh),
+            }
         })
         .collect();
     let mut json = String::from("{\n  \"format\": \"meshbox\",\n  \"version\": 1,\n");
@@ -612,20 +616,29 @@ fn render(
     Ok(written)
 }
 
-fn model_json(model: &meshbox::VoxelModel, file: &str, mesh: &meshbox::Mesh) -> String {
+/// A model's entry in `meshbox.json`: a voxel model has its size in voxels, a model of
+/// primitives `null`.
+fn model_json(
+    name: &str,
+    size: Option<[u32; 3]>,
+    origin: [f32; 3],
+    unit: f32,
+    file: &str,
+    mesh: &meshbox::Mesh,
+) -> String {
     let stats = mesh.stats();
     let v3 = |v: [f32; 3]| format!("[{}, {}, {}]", v[0], v[1], v[2]);
+    let size = size.map_or("null".to_owned(), |s| {
+        format!("[{}, {}, {}]", s[0], s[1], s[2])
+    });
     let mut out = String::new();
     let _ = write!(
         out,
-        "\n    {{\n      \"name\": {},\n      \"file\": {},\n      \"size\": [{}, {}, {}],\n      \"origin\": {},\n      \"unit\": {},",
-        quote(model.name()),
+        "\n    {{\n      \"name\": {},\n      \"file\": {},\n      \"size\": {size},\n      \"origin\": {},\n      \"unit\": {},",
+        quote(name),
         quote(file),
-        model.size()[0],
-        model.size()[1],
-        model.size()[2],
-        v3(model.origin()),
-        model.unit()
+        v3(origin),
+        unit
     );
     match mesh.bounds() {
         Some(b) => {

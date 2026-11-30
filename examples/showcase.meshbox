@@ -168,3 +168,15 @@ voxels fence_post 3x3x10 palette=props
     .k.
     kWk
     .k.
+
+; A well, made of primitives: a stone ring on a patch of grass, two posts, a gable
+; roof with a gold finial, a pulley and a step in front. Units of 1/16 m.
+model well palette=props
+  plane size=16x16 at=-8,0,-8 key=G
+  cylinder radius=4 height=4 segments=12 key=m top=k
+  box size=1x1x9 at=-4.5,4,-0.5 key=w
+  box size=1x1x9 at=3.5,4,-0.5 key=w
+  prism size=10x4x3 at=-5,13,-2 key=r sides=k
+  cone radius=0.8 height=1.5 segments=8 at=0,16,0 key=g
+  sphere radius=0.6 segments=8 rings=4 at=0,10,0 key=M
+  wedge size=3x2x1 at=-1.5,0,4 key=W

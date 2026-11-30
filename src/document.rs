@@ -1,6 +1,7 @@
 use crate::mesh::Mesh;
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
+use crate::primitive::{self, ShapeModel};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, mesher, png, text};
 
@@ -19,6 +20,45 @@ use crate::{Error, ErrorCode, Image, Limits, Result, gltf, mesher, png, text};
 pub struct Document {
     pub(crate) palettes: Vec<Palette>,
     pub(crate) models: Vec<VoxelModel>,
+    pub(crate) shape_models: Vec<ShapeModel>,
+    /// Every model, of voxels or of primitives, in definition order.
+    pub(crate) order: Vec<Entry>,
+}
+
+/// A model of a document by kind and index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Entry {
+    Voxels(usize),
+    Shapes(usize),
+}
+
+/// A model of either kind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Source<'a> {
+    Voxels(&'a VoxelModel),
+    Shapes(&'a ShapeModel),
+}
+
+impl<'a> Source<'a> {
+    pub(crate) fn name(&self) -> &'a str {
+        match self {
+            Source::Voxels(m) => &m.name,
+            Source::Shapes(m) => &m.name,
+        }
+    }
+
+    fn mesh(
+        &self,
+        palettes: &[Palette],
+        texture: Option<&PaletteTexture>,
+        limits: &Limits,
+        vertices: &mut u64,
+    ) -> Result<Mesh> {
+        match self {
+            Source::Voxels(m) => mesher::mesh(m, palettes, texture, limits, vertices),
+            Source::Shapes(m) => primitive::mesh(m, palettes, texture, limits, vertices),
+        }
+    }
 }
 
 impl Document {
@@ -85,14 +125,37 @@ impl Document {
         self.palettes.iter().find(|p| p.name == name)
     }
 
-    /// The models, in definition order.
+    /// The voxel models, in definition order.
     pub fn models(&self) -> &[VoxelModel] {
         &self.models
     }
 
-    /// The model named `name`.
+    /// The voxel model named `name`.
     pub fn model(&self, name: &str) -> Option<&VoxelModel> {
         self.models.iter().find(|m| m.name == name)
+    }
+
+    /// The models made of primitives, in definition order.
+    pub fn shape_models(&self) -> &[ShapeModel] {
+        &self.shape_models
+    }
+
+    /// The model of primitives named `name`.
+    pub fn shape_model(&self, name: &str) -> Option<&ShapeModel> {
+        self.shape_models.iter().find(|m| m.name == name)
+    }
+
+    /// The names of every model, of voxels or of primitives, in definition order:
+    /// the order [`Document::export`] and [`Document::preview`] use.
+    pub fn model_names(&self) -> Vec<&str> {
+        self.sources().map(|s| s.name()).collect::<Vec<_>>()
+    }
+
+    fn sources(&self) -> impl Iterator<Item = Source<'_>> {
+        self.order.iter().map(|e| match *e {
+            Entry::Voxels(i) => Source::Voxels(&self.models[i]),
+            Entry::Shapes(i) => Source::Shapes(&self.shape_models[i]),
+        })
     }
 
     /// The palette texture that every model shares, within the default [`Limits`];
@@ -115,7 +178,7 @@ impl Document {
     pub fn mesh_with(&self, name: &str, limits: &Limits) -> Result<Mesh> {
         let model = self.find(name)?;
         let texture = self.palette_texture_with(limits)?;
-        mesher::mesh(model, &self.palettes, texture.as_ref(), limits, &mut 0)
+        model.mesh(&self.palettes, texture.as_ref(), limits, &mut 0)
     }
 
     /// The model named `name` as binary glTF, with the palette texture embedded when
@@ -128,11 +191,11 @@ impl Document {
     pub fn glb_with(&self, name: &str, limits: &Limits) -> Result<Vec<u8>> {
         let model = self.find(name)?;
         let texture = self.palette_texture_with(limits)?;
-        let mesh = mesher::mesh(model, &self.palettes, texture.as_ref(), limits, &mut 0)?;
+        let mesh = model.mesh(&self.palettes, texture.as_ref(), limits, &mut 0)?;
         let png = texture.map(|t| png::encode(t.image()));
         gltf::glb(
             &[gltf::Part {
-                name: &model.name,
+                name: model.name(),
                 mesh: &mesh,
             }],
             png.as_deref(),
@@ -148,7 +211,7 @@ impl Document {
 
     /// Every model meshed, within `limits`.
     pub fn export_with(&self, limits: &Limits) -> Result<Export> {
-        let names: Vec<&str> = self.models.iter().map(|m| m.name.as_str()).collect();
+        let names = self.model_names();
         self.export_models_with(&names, limits)
     }
 
@@ -164,14 +227,8 @@ impl Document {
         let mut vertices = 0;
         let mut models = Vec::with_capacity(selected.len());
         for model in selected {
-            let mesh = mesher::mesh(
-                model,
-                &self.palettes,
-                texture.as_ref(),
-                limits,
-                &mut vertices,
-            )?;
-            models.push((model.name.clone(), mesh));
+            let mesh = model.mesh(&self.palettes, texture.as_ref(), limits, &mut vertices)?;
+            models.push((model.name().to_owned(), mesh));
         }
         Ok(Export { models, png })
     }
@@ -185,7 +242,7 @@ impl Document {
 
     /// The preview sheet of every model, within `limits`.
     pub fn preview_with(&self, options: &PreviewOptions, limits: &Limits) -> Result<Image> {
-        let names: Vec<&str> = self.models.iter().map(|m| m.name.as_str()).collect();
+        let names = self.model_names();
         self.preview_models_with(&names, options, limits)
     }
 
@@ -204,8 +261,9 @@ impl Document {
         preview::sheet(&models, &self.palettes, options, limits)
     }
 
-    fn find(&self, name: &str) -> Result<&VoxelModel> {
-        self.model(name)
+    fn find(&self, name: &str) -> Result<Source<'_>> {
+        self.sources()
+            .find(|s| s.name() == name)
             .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`")))
     }
 }
