@@ -65,6 +65,24 @@ impl Transform {
         self
     }
 
+    /// This transform, then `outer`.
+    pub(crate) fn then(self, outer: Transform) -> Transform {
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+            let mut out = [[0.0f32; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+                }
+            }
+            out
+        };
+        Transform {
+            linear: mul(outer.linear, self.linear),
+            normal: mul(outer.normal, self.normal),
+            flip: self.flip != outer.flip,
+        }
+    }
+
     pub(crate) fn is_identity(&self) -> bool {
         *self == Transform::IDENTITY
     }

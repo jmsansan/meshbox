@@ -3,9 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::derive::{self, Built, Context, Modifier};
 use super::lex::{Node, Token};
 use super::{
-    Header, MAX_ORIGIN, MAX_UNIT, MIN_UNIT, Parsed, Parser, check_name, decimal, duplicate,
+    Def, Header, MAX_ORIGIN, MAX_UNIT, MIN_UNIT, Parsed, Parser, check_name, decimal, duplicate,
     first_error, length, no_children, vector,
 };
 use crate::document::Entry;
@@ -23,7 +24,7 @@ use crate::{Error, ErrorCode, Position};
 pub(crate) const MAX_SHAPES: usize = 4096;
 
 /// The largest scale of a part along an axis.
-const MAX_SCALE: f32 = 1024.0;
+pub(super) const MAX_SCALE: f32 = 1024.0;
 
 const KINDS: &str = "`box`, `wedge`, `prism`, `cylinder`, `cone`, `sphere` or `plane`";
 
@@ -248,7 +249,7 @@ impl<'a> Parser<'a, '_> {
             unit: unit.unwrap_or(1.0 / 16.0),
             parts,
         });
-        self.order.push((true, self.shape_models.len() - 1));
+        self.order.push(Def::Shapes(self.shape_models.len() - 1));
         Ok(())
     }
 }
@@ -608,13 +609,9 @@ pub(crate) fn unknown_key(token: Token, palette: &str) -> Error {
     )
 }
 
-/// What a model's part refers to, once resolved: a model of primitives by its
-/// definition's index, or a voxel model by its index among those kept.
-#[derive(Clone, Copy)]
-enum Target {
-    Shapes(usize),
-    Voxels(usize),
-}
+/// An edge of the graph of models: the model a definition is built on, the token
+/// that names it, and whether through `use=` (or else as a derivation's source).
+type Edge<'a> = (usize, Token<'a>, bool);
 
 /// Where a part went in a resolved model: among its shapes or its uses.
 #[derive(Clone, Copy)]
@@ -629,43 +626,77 @@ const DONE: u8 = 2;
 const FAILED: u8 = 3;
 
 impl<'a> Parser<'a, '_> {
-    /// Resolves the models of primitives: their keys, the models they use, and then
-    /// each model's geometry after the models it uses. Returns the models kept, in
-    /// definition order, and each definition's index among them.
-    pub(super) fn resolve_shapes(
+    /// Resolves the models of primitives and the derived models, after the voxel
+    /// models written out (`voxel_models`, by definition): their keys, the models they
+    /// are built on, and then each model after those. Returns the voxel models and the
+    /// models of primitives kept, each kind in definition order, and every model kept
+    /// in definition order.
+    pub(super) fn resolve_models(
         &mut self,
         index: &HashMap<&str, usize>,
         palettes: &[Palette],
         written: &HashSet<&str>,
-        repeated: &HashSet<(bool, usize)>,
-        kept_voxels: &[Option<usize>],
-        voxels: &[VoxelModel],
-    ) -> (Vec<ShapeModel>, Vec<Option<usize>>) {
-        let count = self.shape_models.len();
-        // Every model by name, of either kind, that is not a repeated name.
-        let mut by_name: HashMap<&str, (bool, usize)> = HashMap::new();
-        for &(shaped, i) in &self.order {
-            if repeated.contains(&(shaped, i)) {
-                continue;
+        repeated: &HashSet<Def>,
+        mut voxel_models: Vec<Option<VoxelModel>>,
+    ) -> (Vec<VoxelModel>, Vec<ShapeModel>, Vec<Entry>) {
+        // Every definition is a node, numbered in definition order.
+        let order = self.order.clone();
+        let count = order.len();
+        let mut by_name: HashMap<&str, usize> = HashMap::new();
+        for (n, &def) in order.iter().enumerate() {
+            if !repeated.contains(&def) {
+                by_name.insert(self.def_name(def).text, n);
             }
-            let name = if shaped {
-                self.shape_models[i].name.text
-            } else {
-                self.models[i].name.text
-            };
-            by_name.insert(name, (shaped, i));
         }
         let mut palette_of = vec![0usize; count];
-        let mut edges: Vec<Vec<(Target, Token<'a>)>> = vec![Vec::new(); count];
+        let mut edges: Vec<Vec<Edge<'a>>> = vec![Vec::new(); count];
         let mut ok = vec![false; count];
-        for (d, def) in self.shape_models.iter().enumerate() {
-            if repeated.contains(&(true, d)) {
+        for (n, &node) in order.iter().enumerate() {
+            if repeated.contains(&node) {
                 continue;
             }
+            let d = match node {
+                Def::Voxels(i) => {
+                    ok[n] = voxel_models[i].is_some();
+                    continue;
+                }
+                Def::Derived(i) => {
+                    let def = &self.derived[i];
+                    let mut good = true;
+                    match by_name.get(def.source.text) {
+                        Some(&j) => edges[n].push((j, def.source, false)),
+                        None => {
+                            self.errors.push(def.source.error(
+                                ErrorCode::UnknownName,
+                                format!("Unknown model `{}`", def.source.text),
+                            ));
+                            good = false;
+                        }
+                    }
+                    for (_, m) in &def.modifiers {
+                        if let Modifier::Recolor(p) = m {
+                            if !index.contains_key(p.text) {
+                                // A palette with errors of its own has them reported.
+                                if !written.contains(p.text) {
+                                    self.errors.push(p.error(
+                                        ErrorCode::UnknownName,
+                                        format!("Unknown palette `{}`", p.text),
+                                    ));
+                                }
+                                good = false;
+                            }
+                        }
+                    }
+                    ok[n] = good;
+                    continue;
+                }
+                Def::Shapes(d) => d,
+            };
+            let def = &self.shape_models[d];
             let mut good = true;
             match index.get(def.palette.text) {
                 Some(&p) => {
-                    palette_of[d] = p;
+                    palette_of[n] = p;
                     for part in &def.parts {
                         let What::Shape { shape, .. } = &part.what else {
                             continue;
@@ -724,19 +755,15 @@ impl<'a> Parser<'a, '_> {
                             ));
                             good = false;
                         }
-                        Some(&(true, j)) => edges[d].push((Target::Shapes(j), *model)),
-                        // A voxel model with errors has them reported already.
-                        Some(&(false, j)) => match kept_voxels[j] {
-                            Some(k) => edges[d].push((Target::Voxels(k), *model)),
-                            None => good = false,
-                        },
+                        Some(&j) => edges[n].push((j, *model, true)),
                     }
                 }
             }
-            ok[d] = good;
+            ok[n] = good;
         }
 
-        // Each model after the models it uses; a cycle or a chain too deep fails.
+        // Each model after the models it is built on; a cycle or a chain too deep
+        // fails, and so do the models built on a failed one.
         let mut state: Vec<u8> = ok.iter().map(|&g| if g { NEW } else { FAILED }).collect();
         let mut depth = vec![1usize; count];
         let mut topo = Vec::new();
@@ -750,22 +777,20 @@ impl<'a> Parser<'a, '_> {
                 let (i, k) = *top;
                 if state[i] == OPEN && k < edges[i].len() {
                     top.1 += 1;
-                    let (Target::Shapes(j), token) = edges[i][k] else {
-                        continue;
-                    };
+                    let (j, token, used) = edges[i][k];
                     match state[j] {
                         NEW => {
                             state[j] = OPEN;
                             stack.push((j, 0));
                         }
                         OPEN => {
-                            self.errors.push(token.error(
-                                ErrorCode::Cycle,
-                                format!(
-                                    "Model `{}` uses itself through `use=`",
-                                    self.shape_models[j].name.text
-                                ),
-                            ));
+                            let name = self.def_name(order[j]).text;
+                            let message = if used {
+                                format!("Model `{name}` uses itself through `use=`")
+                            } else {
+                                format!("Model `{name}` derives from itself")
+                            };
+                            self.errors.push(token.error(ErrorCode::Cycle, message));
                             state[i] = FAILED;
                         }
                         FAILED => state[i] = FAILED,
@@ -775,20 +800,17 @@ impl<'a> Parser<'a, '_> {
                 }
                 stack.pop();
                 if state[i] == OPEN {
-                    depth[i] = 1 + edges[i]
-                        .iter()
-                        .map(|(t, _)| match *t {
-                            Target::Shapes(j) => depth[j],
-                            Target::Voxels(_) => 1,
-                        })
-                        .max()
-                        .unwrap_or(0);
+                    depth[i] = 1 + edges[i].iter().map(|e| depth[e.0]).max().unwrap_or(0);
                     if depth[i] > self.limits.max_nesting {
-                        let name = self.shape_models[i].name;
+                        let name = self.def_name(order[i]);
+                        let what = match order[i] {
+                            Def::Derived(_) => "is built on models",
+                            _ => "nests the models it uses",
+                        };
                         self.errors.push(name.error(
                             ErrorCode::LimitExceeded,
                             format!(
-                                "Model `{}` nests the models it uses more than the limit of {} deep",
+                                "Model `{}` {what} more than the limit of {} deep",
                                 name.text, self.limits.max_nesting
                             ),
                         ));
@@ -806,43 +828,80 @@ impl<'a> Parser<'a, '_> {
             }
         }
 
-        // Kept models are numbered in definition order, then built in `topo` order.
-        let mut kept: Vec<Option<usize>> = vec![None; count];
-        let mut kept_count = 0;
-        for d in 0..count {
-            if state[d] == DONE {
-                kept[d] = Some(kept_count);
-                kept_count += 1;
+        // Built in `topo` order; a model built on one that failed fails silently.
+        let mut built: Vec<Built> = (0..count).map(|_| Built::Failed).collect();
+        let mut ctx = Context {
+            palettes,
+            index,
+            limits: self.limits,
+            voxels: self.voxels,
+            parts: 0,
+        };
+        for n in topo {
+            if edges[n].iter().any(|e| matches!(built[e.0], Built::Failed)) {
+                continue;
+            }
+            built[n] = match order[n] {
+                Def::Voxels(i) => voxel_models[i].take().map_or(Built::Failed, Built::Voxels),
+                Def::Shapes(d) => Built::Shapes(self.build_shape_model(
+                    d,
+                    &edges[n],
+                    palette_of[n],
+                    palettes,
+                    &built,
+                )),
+                Def::Derived(d) => {
+                    let source = built[edges[n][0].0].clone();
+                    match derive::apply(&self.derived[d], source, &mut ctx) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            self.errors.push(e);
+                            Built::Failed
+                        }
+                    }
+                }
+            };
+        }
+        self.voxels = ctx.voxels;
+
+        // Kept models are numbered in definition order, each kind apart; the parts
+        // that use a model then refer to it by that number.
+        let mut entry_of: Vec<Option<Entry>> = vec![None; count];
+        let mut voxels = Vec::new();
+        let mut shapes = Vec::new();
+        for (n, b) in built.into_iter().enumerate() {
+            match b {
+                Built::Failed => {}
+                Built::Voxels(m) => {
+                    entry_of[n] = Some(Entry::Voxels(voxels.len()));
+                    voxels.push(m);
+                }
+                Built::Shapes(m) => {
+                    entry_of[n] = Some(Entry::Shapes(shapes.len()));
+                    shapes.push(m);
+                }
             }
         }
-        let mut slots: Vec<Option<ShapeModel>> = vec![None; kept_count];
-        for d in topo {
-            let model = self.build_shape_model(
-                d,
-                &edges[d],
-                &kept,
-                palette_of[d],
-                palettes,
-                voxels,
-                &slots,
-            );
-            slots[kept[d].unwrap_or(0)] = Some(model);
+        for m in &mut shapes {
+            for u in &mut m.uses {
+                if let Entry::Shapes(node) = u.model {
+                    u.model = entry_of[node].unwrap_or(u.model);
+                }
+            }
         }
-        (slots.into_iter().flatten().collect(), kept)
+        (voxels, shapes, entry_of.into_iter().flatten().collect())
     }
 
-    /// The model of primitives of definition `d`, whose parts use `edges` in order,
-    /// once the models they use are in `slots`.
-    #[allow(clippy::too_many_arguments)]
+    /// The model of primitives of definition `d`, whose parts use the models of
+    /// `edges` in order, once those are in `built`. Its uses refer to those models by
+    /// their node, as `Entry::Shapes(node)`, until the models kept are numbered.
     fn build_shape_model(
         &self,
         d: usize,
-        edges: &[(Target, Token<'a>)],
-        kept: &[Option<usize>],
+        edges: &[Edge<'a>],
         p: usize,
         palettes: &[Palette],
-        voxels: &[VoxelModel],
-        slots: &[Option<ShapeModel>],
+        built: &[Built],
     ) -> ShapeModel {
         let def = &self.shape_models[d];
         let palette = &palettes[p];
@@ -897,10 +956,7 @@ impl<'a> Parser<'a, '_> {
                     rotate,
                     scale,
                 } => {
-                    let entry = match edges[edge].0 {
-                        Target::Shapes(j) => Entry::Shapes(kept[j].unwrap_or(0)),
-                        Target::Voxels(k) => Entry::Voxels(k),
-                    };
+                    let entry = Entry::Shapes(edges[edge].0);
                     edge += 1;
                     uses.push(Use {
                         name: part.name.map_or(model.text, |n| n.text).to_owned(),
@@ -919,16 +975,16 @@ impl<'a> Parser<'a, '_> {
         }
         // The box around a model this one uses, in this one's units.
         let used_box = |u: &Use| -> ([f32; 3], [f32; 3]) {
-            let (inner, origin, unit) = match u.model {
-                Entry::Voxels(k) => {
-                    let m = &voxels[k];
+            let node = match u.model {
+                Entry::Shapes(n) | Entry::Voxels(n) => n,
+            };
+            let (inner, origin, unit) = match &built[node] {
+                Built::Voxels(m) => {
                     let [w, depth, h] = m.size.map(|s| s as f32);
                     (([0.0; 3], [w, h, depth]), m.origin, m.unit)
                 }
-                Entry::Shapes(k) => match &slots[k] {
-                    Some(m) => (m.bounds, m.origin, m.unit),
-                    None => (([0.0; 3], [0.0; 3]), [0.0; 3], def.unit),
-                },
+                Built::Shapes(m) => (m.bounds, m.origin, m.unit),
+                Built::Failed => (([0.0; 3], [0.0; 3]), [0.0; 3], def.unit),
             };
             use_bounds(def.unit, u, inner, origin, unit)
         };
