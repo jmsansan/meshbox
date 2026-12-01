@@ -322,3 +322,75 @@ fn the_showcase_meshes_have_their_golden_hashes() {
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }
+
+#[test]
+fn welding_and_smooth_normals() {
+    let text = "\
+palette p
+  w #ffffff
+  r #ff0000
+model flat palette=p unit=1
+  box size=1x1x1 key=w
+model ball palette=p unit=1 normals=smooth
+  sphere radius=2 segments=12 rings=6 key=w
+model can palette=p unit=1
+  cylinder radius=1 height=2 segments=12 normals=smooth key=w top=r
+model sharp palette=p unit=1 normals=smooth crease=20
+  cylinder radius=1 height=2 segments=12 key=w
+";
+    let d = Document::parse(text).unwrap();
+    // A flat box keeps a vertex per face corner: 24, welded or not.
+    assert_eq!(d.mesh("flat").unwrap().stats().vertices, 24);
+    // A smooth sphere shares every corner: two poles and five rings of twelve.
+    let ball = d.mesh("ball").unwrap();
+    assert_eq!(ball.stats().vertices, 2 + 5 * 12);
+    // Each normal points away from the center, two units up from the default origin.
+    for (p, n) in ball.positions.iter().zip(&ball.normals) {
+        let p = [p[0], p[1] - 2.0, p[2]];
+        let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let dot = (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / r;
+        assert!(dot > 0.99, "{p:?} {n:?}");
+    }
+    // The sides are smooth; the caps, at 90 degrees and of other keys, are creased.
+    assert_eq!(d.mesh("can").unwrap().stats().vertices, 24 + 24);
+    // Under a 20-degree crease, the sides' 30 degrees stay sharp.
+    assert_eq!(d.mesh("sharp").unwrap().stats().vertices, 12 * 4 + 24);
+    // Welding keeps the first of equal vertices, so meshes repeat byte for byte.
+    assert_eq!(
+        d.mesh("ball").unwrap().to_bytes(),
+        Document::parse(text)
+            .unwrap()
+            .mesh("ball")
+            .unwrap()
+            .to_bytes()
+    );
+    // A crease without smooth normals, and unknown values, are errors.
+    for bad in [
+        "palette p\n  w #ffffff\nmodel m palette=p\n  box size=1x1x1 crease=30 key=w\n",
+        "palette p\n  w #ffffff\nmodel m palette=p normals=round\n  box size=1x1x1 key=w\n",
+        "palette p\n  w #ffffff\nmodel m palette=p normals=smooth\n  box size=1x1x1 crease=181 key=w\n",
+    ] {
+        assert_eq!(
+            Document::parse(bad).unwrap_err().code,
+            meshbox::ErrorCode::InvalidArgument,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_model_over_the_triangle_limit_stops_before_its_mesh_is_made() {
+    let mut text = "palette p\n  w #ffffff\nmodel m palette=p\n".to_owned();
+    for i in 0..64 {
+        text.push_str(&format!(
+            "  sphere radius=1 segments=64 rings=64 at={i},0,0 key=w\n"
+        ));
+    }
+    let d = Document::parse(&text).unwrap();
+    let limits = meshbox::Limits {
+        max_triangles: 10_000,
+        ..meshbox::Limits::default()
+    };
+    let e = d.mesh_with("m", &limits).unwrap_err();
+    assert_eq!(e.code, meshbox::ErrorCode::LimitExceeded);
+}

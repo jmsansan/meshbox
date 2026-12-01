@@ -295,6 +295,7 @@ pub(super) fn make(
                         at: [0.0, y as f32, 0.0],
                         keys: [k; Group::ALL.len()],
                         place: None,
+                        smooth: None,
                     }
                 })
                 .collect();

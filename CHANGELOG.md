@@ -35,6 +35,15 @@
   `grid:NAME:lathe(N)` turns it as a profile about its left column into rings of
   `N` sides, each colored by its row's outermost cell. Either may go on with
   modifiers. The showcase gains a fence and a barrel.
+- Mesh cleanup (#22): vertices of equal position, normal and UV are welded in the
+  mesh of a model of primitives, the first kept; voxel meshes keep four vertices a
+  rectangle, which keeps meshing 64 cubed fast.
+  `normals=smooth` on a model or a primitive averages, at each corner, the normals of
+  a shape's faces of one key meeting under `crease=` degrees (default 45). The vertex
+  limit stops meshing as the triangle limit does. `meshbox.json` gains each model's
+  glb `materials` and, for a composed model, its glb `nodes`, documented in
+  `docs/meshbox-json.md` and checked against it by a test; `Export::nodes` and
+  `GlbNode` give the same in Rust.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins

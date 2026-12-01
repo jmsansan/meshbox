@@ -188,10 +188,17 @@ voxels.
 - `key=` colors the whole shape. A group's option overrides it for those faces;
   `sides=` sets every group between the top and the bottom, and a named side (such
   as `front=` on a box) wins over it. A group a primitive does not have is an error.
-- Normals are flat, and faces come in a fixed order. Every shape but the plane is
-  closed, unless a group is keyed with a fully transparent color: its faces are left
-  out. A face that a scale or a turn collapses to no area is left out too. Angles come from a series computed in the crate, not from the platform's
-  `sin` and `cos`, so a model gives the same bytes on every platform.
+- Normals are flat unless `normals=smooth` is given, on the model (for every
+  primitive) or on a primitive's line. Smooth normals average, at each corner, the
+  normals of the shape's faces of the same key that meet there at less than
+  `crease=` degrees (0 to 180, default 45, on the model or the line): a sphere is
+  round, a cylinder's sides are round and its caps stay sharp. `crease=` without
+  smooth normals is an error. The preview shades faces flat either way.
+- Faces come in a fixed order. Every shape but the plane is closed, unless a group
+  is keyed with a fully transparent color: its faces are left out. A face that a
+  scale or a turn collapses to no area is left out too. Angles come from a series
+  computed in the crate, not from the platform's `sin` and `cos`, so a model gives
+  the same bytes on every platform.
 - `origin=x,y,z` is the pivot in units (default: the middle of the base of the box
   around the shapes' corners, so that a cylinder of three segments is as wide as its
   corners). Voxel models and models of primitives share one space of
@@ -390,6 +397,11 @@ imports (or 256, whichever is less).
   voxel is kept, and so are both faces between different translucent keys. Faces of
   one key and direction in a plane are merged into rectangles by greedy meshing, in a
   fixed order, so the same text gives the same bytes.
+  Each rectangle has its own four vertices. In a model of primitives, vertices of
+  equal position, normal and UV are welded, the first of each in the order they are
+  made kept, so a vertex is shared wherever its faces agree; `max_vertices` counts
+  them as they are made, before welding. A composed model's merged mesh joins its
+  parts' meshes as they are.
 - **The palette texture.** Every palette of a document in one RGBA8 image, one row
   per palette and one texel per key; each key's UV is its texel's center. Every model
   of a document samples this one texture, so a renderer can draw them all with one
@@ -463,7 +475,9 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
   when it has a place, and `file` for an imported file) and `written`.
 - `render` writes `model-NAME.glb` for each model, `palette.png` (the whole
   document's palette texture), `preview.png` and `meshbox.json`, which lists each
-  model's file, size, origin, unit, bounds and triangle and vertex counts. `--model`
+  model's file, size, origin, unit, bounds, triangle and vertex counts, glb
+  materials and, for a composed model, its glb nodes, as
+  [docs/meshbox-json.md](docs/meshbox-json.md) documents. `--model`
   limits the glb files, the preview and the manifest to one model. Nothing is
   written when the file has errors or an output does not fit the limits; if a write
   fails, the files written before it stay and `written` lists them. `--scale` is the

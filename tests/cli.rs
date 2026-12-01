@@ -690,3 +690,86 @@ fn names_shown_from_a_parent_path_stay_relative() {
         1
     );
 }
+
+/// The fields of each table of `docs/meshbox-json.md`, by its section's title.
+fn documented() -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut section = String::new();
+    for line in include_str!("../docs/meshbox-json.md").lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            section = title.to_owned();
+        } else if let Some(rest) = line.strip_prefix("| `") {
+            let field = rest.split('`').next().unwrap().to_owned();
+            out.entry(section.clone())
+                .or_insert_with(Vec::new)
+                .push(field);
+        }
+    }
+    for fields in out.values_mut() {
+        fields.sort();
+    }
+    out
+}
+
+fn keys(value: &json::Json) -> Vec<String> {
+    match value {
+        json::Json::Object(map) => map.keys().cloned().collect(),
+        other => panic!("not an object: {other:?}"),
+    }
+}
+
+#[test]
+fn meshbox_json_matches_its_documented_schema() {
+    let d = dir("schema");
+    let file = d.join("art.meshbox");
+    let text = format!(
+        "{}{VALID}model scene palette=showcase_props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\n",
+        include_str!("../examples/showcase.meshbox")
+            .replace("palette props", "palette showcase_props")
+            .replace("palette=props", "palette=showcase_props")
+    );
+    std::fs::write(&file, text).unwrap();
+    let out = d.join("out");
+    let output = meshbox(&[
+        "render",
+        file.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        status(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let meta = json::parse(&std::fs::read_to_string(out.join("meshbox.json")).unwrap());
+    let schema = documented();
+    assert_eq!(keys(&meta), schema["The file"]);
+    let models = meta.get("models");
+    let mut saw_nodes = false;
+    for i in 0..models.len() {
+        let model = models.at(i);
+        assert_eq!(
+            keys(model),
+            schema["A model"],
+            "{}",
+            model.get("name").str()
+        );
+        let nodes = model.get("nodes");
+        for j in 0..nodes.len() {
+            assert_eq!(keys(nodes.at(j)), schema["A node"]);
+            saw_nodes = true;
+        }
+    }
+    assert!(saw_nodes);
+    // The composed model: its own node, then the part, with a matrix.
+    let scene = (0..models.len())
+        .map(|i| models.at(i))
+        .find(|m| m.get("name").str() == "scene")
+        .unwrap();
+    assert_eq!(scene.get("nodes").len(), 2);
+    assert!(scene.get("nodes").at(0).get("matrix").is_null());
+    assert_eq!(scene.get("nodes").at(1).get("model").str(), "cube");
+    assert_eq!(scene.get("nodes").at(1).get("matrix").len(), 16);
+    assert_eq!(scene.get("materials").len(), 2);
+}

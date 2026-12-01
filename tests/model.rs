@@ -167,10 +167,9 @@ model m palette=p unit=1 origin=0,0,0
   mirror y part=c as=d
 ");
     let mesh = twice.mesh("m").unwrap();
-    let first = &mesh.positions[..24];
-    let last = &mesh.positions[48..];
-    assert_eq!(first, last);
-    assert_eq!(mesh.normals[..24], mesh.normals[48..]);
+    // Welded, the third copy's triangles are the first's, vertex for vertex.
+    let third = mesh.indices.len() / 3;
+    assert_eq!(mesh.indices[..third], mesh.indices[2 * third..]);
 }
 
 #[test]

@@ -38,6 +38,10 @@ pub(crate) struct ShapeModelDef<'a> {
     pub origin: Option<[f32; 3]>,
     pub unit: f32,
     pub parts: Vec<PartDef<'a>>,
+    /// `normals=smooth`: the parts' default.
+    pub smooth: bool,
+    /// `crease=`: the parts' default crease, in degrees.
+    pub crease: u32,
 }
 
 /// A line of a model: a part, named or not.
@@ -71,6 +75,30 @@ pub(crate) struct ShapeDef<'a> {
     pub kind: Kind,
     pub at: [f32; 3],
     pub keys: [Token<'a>; 7],
+    /// `normals=`: `Some(true)` for smooth, `Some(false)` for flat.
+    pub smooth: Option<bool>,
+    /// `crease=` in degrees, and its value's token.
+    pub crease: Option<(u32, Token<'a>)>,
+}
+
+/// The default crease of smooth normals, in degrees.
+const CREASE: u32 = 45;
+
+/// `normals=flat` or `normals=smooth`.
+fn normals(token: Token) -> Parsed<bool> {
+    match token.text {
+        "flat" => Ok(false),
+        "smooth" => Ok(true),
+        other => Err(token.error(
+            ErrorCode::InvalidArgument,
+            format!("Normals are `flat` or `smooth`, not `{other}`"),
+        )),
+    }
+}
+
+/// `crease=DEGREES`, from 0 to 180.
+fn crease(token: Token) -> Parsed<u32> {
+    count(token, 0, 180, "Creases, in degrees,")
 }
 
 /// Options of a primitive line: `key=value` words after the kind.
@@ -219,13 +247,26 @@ impl<'a> Parser<'a, '_> {
                 Ok(u)
             })
             .transpose();
-        let rest = header.finish("model", "`palette=`, `origin=` or `unit=`");
+        let smooth = header.option("normals").map(normals).transpose();
+        let creased = header.option("crease").map(crease).transpose();
+        let rest = header.finish(
+            "model",
+            "`palette=`, `origin=`, `unit=`, `normals=` or `crease=`",
+        );
         let first = first_error([
             palette.as_ref().err(),
             origin.as_ref().err(),
             unit.as_ref().err(),
+            smooth.as_ref().err(),
+            creased.as_ref().err(),
             rest.as_ref().err(),
         ]);
+        let (Ok(smooth), Ok(creased)) = (smooth, creased) else {
+            return Err(first
+                .err()
+                .unwrap_or_else(|| name.error(ErrorCode::Syntax, "Malformed model header")));
+        };
+        let smooth = smooth.unwrap_or(false);
         let (Ok(palette), Ok(origin), Ok(unit), Ok(())) = (palette, origin, unit, first.clone())
         else {
             return Err(first
@@ -242,7 +283,20 @@ impl<'a> Parser<'a, '_> {
                 break;
             }
             match part(child) {
-                Ok(p) => parts.push(p),
+                Ok(p) => {
+                    // A crease shapes smooth normals only.
+                    if let What::Shape { shape, .. } = &p.what {
+                        if let Some((_, t)) = shape.crease {
+                            if !shape.smooth.unwrap_or(smooth) {
+                                self.errors.push(t.error(
+                                    ErrorCode::InvalidArgument,
+                                    "`crease=` applies to smooth normals: add `normals=smooth`",
+                                ));
+                            }
+                        }
+                    }
+                    parts.push(p);
+                }
                 Err(e) => self.errors.push(e),
             }
         }
@@ -252,6 +306,8 @@ impl<'a> Parser<'a, '_> {
             origin,
             unit: unit.unwrap_or(1.0 / 16.0),
             parts,
+            smooth,
+            crease: creased.unwrap_or(CREASE),
         });
         self.order.push(Def::Shapes(self.shape_models.len() - 1));
         Ok(())
@@ -573,6 +629,11 @@ fn shape<'a>(
             keys[i] = t;
         }
     }
+    let smooth = options.take("normals").map(normals).transpose()?;
+    let creased = options
+        .take("crease")
+        .map(|t| crease(t).map(|c| (c, t)))
+        .transpose()?;
     if let Some((k, _)) = options.pairs.first() {
         let mut allowed = match kind {
             Kind::Box(_) | Kind::Wedge(_) | Kind::Prism(_) | Kind::Plane(_) => "`size=`, ",
@@ -580,7 +641,7 @@ fn shape<'a>(
             _ => "`radius=`, `height=`, `segments=`, ",
         }
         .to_owned();
-        allowed.push_str("`at=`, `rotate=`, `scale=`, `key=`");
+        allowed.push_str("`at=`, `rotate=`, `scale=`, `key=`, `normals=`, `crease=`");
         for g in groups {
             allowed.push_str(&format!(", `{}=`", g.name()));
         }
@@ -602,7 +663,13 @@ fn shape<'a>(
             ));
         }
     }
-    Ok(ShapeDef { kind, at, keys })
+    Ok(ShapeDef {
+        kind,
+        at,
+        keys,
+        smooth,
+        crease: creased,
+    })
 }
 
 /// The error for a key not in the palette, at its place.
@@ -979,6 +1046,10 @@ impl<'a> Parser<'a, '_> {
                             at: shape.at,
                             transform,
                         }),
+                        smooth: shape
+                            .smooth
+                            .unwrap_or(def.smooth)
+                            .then(|| shape.crease.map_or(def.crease, |(c, _)| c)),
                     });
                     shape_lines.push(line);
                     Slot::Shape(shapes.len() - 1)
