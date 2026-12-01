@@ -944,8 +944,7 @@ impl<'a> Parser<'a, '_> {
                     let m = self.build_shape_model(d, &edges[n], palette_of[n], palettes, &built);
                     // Scales nested deep enough leave `f32`: such a model is refused here,
                     // before its box, its origin or its glb matrices are used.
-                    let finite = |v: [f32; 3]| v.iter().all(|c| c.is_finite());
-                    if finite(m.bounds.0) && finite(m.bounds.1) && finite(m.origin) {
+                    if fits_f32(&m) {
                         Built::Shapes(m)
                     } else {
                         let name = self.shape_models[d].name;
@@ -976,6 +975,16 @@ impl<'a> Parser<'a, '_> {
                         derive::apply(def, source, &mut ctx)
                     });
                     match applied {
+                        Ok(Built::Shapes(m)) if !fits_f32(&m) => {
+                            self.errors.push(def.name.error(
+                                ErrorCode::LimitExceeded,
+                                format!(
+                                    "Model `{}` is too large: its parts leave what `f32` holds",
+                                    def.name.text
+                                ),
+                            ));
+                            Built::Failed
+                        }
                         Ok(b) => b,
                         Err(e) => {
                             self.errors.push(e);
@@ -1211,4 +1220,20 @@ fn in_order<T>(items: Vec<T>, lines: &[usize]) -> Vec<T> {
     let mut paired: Vec<(usize, T)> = lines.iter().copied().zip(items).collect();
     paired.sort_by_key(|(line, _)| *line);
     paired.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Whether a model of primitives stays within `f32` in units and in meters: its box,
+/// its origin, its box measured from the origin in meters, and each used model's
+/// place in meters, which its glb matrix holds.
+fn fits_f32(m: &ShapeModel) -> bool {
+    let finite = |v: [f32; 3]| v.iter().all(|c| c.is_finite());
+    let meters = |p: [f32; 3]| [0, 1, 2].map(|i| (p[i] - m.origin[i]) * m.unit);
+    finite(m.bounds.0)
+        && finite(m.bounds.1)
+        && finite(m.origin)
+        && finite(meters(m.bounds.0))
+        && finite(meters(m.bounds.1))
+        && m.uses
+            .iter()
+            .all(|u| finite(meters(u.at)) && u.transform.linear.iter().all(|r| finite(*r)))
 }

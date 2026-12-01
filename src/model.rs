@@ -215,8 +215,7 @@ fn merge(
                 let corners = [base + t[0], base + b, base + c];
                 // A triangle that a used model's scale collapses to a line or a point,
                 // in `f32`, is left out.
-                let p = corners.map(|i| mesh.positions[i as usize].map(|v| (v + 0.0).to_bits()));
-                if p[0] == p[1] || p[1] == p[2] || p[0] == p[2] {
+                if primitive::collapsed(corners.map(|i| mesh.positions[i as usize])) {
                     continue;
                 }
                 mesh.indices.extend_from_slice(&corners);

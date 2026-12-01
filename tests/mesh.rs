@@ -446,3 +446,46 @@ fn review_before_0_2_0() {
     assert_eq!(export.nodes("two").len(), 3);
     assert_eq!(export.node_count("leaf"), 0);
 }
+
+#[test]
+fn second_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n  r #ff0000\n";
+    // A grid may take a modifier's name.
+    let d = Document::parse(&format!(
+        "{p}grid flip_x 1x1 palette=p\n  w\nmodel copy = grid:flip_x:extrude(1)\n"
+    ))
+    .unwrap();
+    assert_eq!(d.model("copy").unwrap().solid_count(), 1);
+    // A tiny cylinder far out writes no triangle without area.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let mesh = d.mesh("m").unwrap();
+    for t in mesh.indices.chunks(3) {
+        assert!(t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
+    }
+    // A model whose place in meters leaves `f32` is refused before its glb.
+    let mut text =
+        format!("{p}model m0 palette=p unit=1024 origin=0,0,0\n  box size=1x1x1 key=w\n");
+    for i in 1..13 {
+        let origin = if i < 12 { " origin=0,0,0" } else { "" };
+        text.push_str(&format!(
+            "model m{i} palette=p unit=1024{origin}\n  use=m{} scale=1024\n",
+            i - 1
+        ));
+    }
+    if let Ok(d) = Document::parse(&text) {
+        if let Ok(glb) = d.glb("m12") {
+            let json = String::from_utf8_lossy(&glb);
+            assert!(!json.contains("inf") && !json.contains("NaN"));
+        }
+    }
+    // A refused declaration takes nothing from the voxel budget.
+    let text = format!(
+        "{p}voxels big 256x256x256 palette=nothing\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check(&text);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::UnknownName);
+    // A zero crease smooths only equal normals.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,1 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
+}

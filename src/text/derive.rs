@@ -275,10 +275,13 @@ impl<'a> Parser<'a, '_> {
         let all = pieces(chain.text);
         // `grid:NAME:step` takes a grid, unless what follows `grid:` is a modifier:
         // then `grid` is a model's name, as any other.
-        let names_grid = all.get(1).is_some_and(|(_, next)| {
-            let base = next.split('(').next().unwrap_or(next);
-            !MODIFIER_NAMES.contains(&base)
-        });
+        let base = |text: &str| text.split('(').next().unwrap_or(text).to_owned();
+        let names_grid = all
+            .get(2)
+            .is_some_and(|(_, step)| matches!(base(step).as_str(), "extrude" | "lathe"))
+            || all
+                .get(1)
+                .is_some_and(|(_, next)| !MODIFIER_NAMES.contains(&base(next).as_str()));
         let mut parts = all.into_iter();
         let (_, source) = parts.next().unwrap_or((0, ""));
         let source = Token {
@@ -348,6 +351,7 @@ pub(super) enum Built {
 }
 
 /// What applying modifiers needs besides the model.
+#[derive(Clone, Copy)]
 pub(super) struct Context<'p, 'l> {
     pub palettes: &'p [Palette],
     pub index: &'p std::collections::HashMap<&'p str, usize>,
@@ -680,6 +684,16 @@ fn voxels(
     modifier: &Modifier,
     ctx: &Context,
 ) -> Result<VoxelModel, Error> {
+    // A model made on the way is held while the next one is made from it: its voxels
+    // count toward the budget too. The source, already kept, is counted already.
+    let held = match &m {
+        Cow::Owned(v) => v.cells.len() as u64,
+        Cow::Borrowed(_) => 0,
+    };
+    let ctx = &Context {
+        voxels: ctx.voxels.saturating_add(held),
+        ..*ctx
+    };
     let dims = dims(&m);
     if let Some(g) = turn(modifier) {
         // A signed permutation: exact for flips and quarter turns.

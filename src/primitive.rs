@@ -514,6 +514,11 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Whether a triangle has no area in `f32`: its two edges' cross product is zero.
+pub(crate) fn collapsed(p: [[f32; 3]; 3]) -> bool {
+    cross(sub(p[1], p[0]), sub(p[2], p[0])) == [0.0; 3]
+}
+
 /// The unnormalized normal of a polygon from every edge (Newell's method).
 fn newell(corners: &[[f32; 3]]) -> [f32; 3] {
     let mut n = [0.0f32; 3];
@@ -693,7 +698,8 @@ fn smoothed(faces: &[Flat], crease: u32) -> Vec<Vec<[f32; 3]>> {
                         // Within rounding of the crease is under it, so that a
                         // cylinder of 8 segments, 45 degrees a join, is smooth all
                         // around at the default crease.
-                        if j == i || dot >= cos - CREASE_TOLERANCE {
+                        let tolerance = if crease == 0 { 0.0 } else { CREASE_TOLERANCE };
+                        if j == i || dot >= cos - tolerance {
                             sum = [sum[0] + m[0], sum[1] + m[1], sum[2] + m[2]];
                         }
                     }
@@ -882,8 +888,12 @@ pub(crate) fn mesh(
             mesh.uvs.push(uvs[*key as usize]);
         }
         for i in 1..corners.len() as u32 - 1 {
-            mesh.indices
-                .extend_from_slice(&[base, base + i, base + i + 1]);
+            let t = [base, base + i, base + i + 1];
+            // A fan triangle whose corners round onto a line has no area: left out.
+            if collapsed(t.map(|v| mesh.positions[v as usize])) {
+                continue;
+            }
+            mesh.indices.extend_from_slice(&t);
         }
     }
     mesh.translucent_start = translucent_start.unwrap_or(mesh.indices.len());

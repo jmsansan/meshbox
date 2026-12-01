@@ -324,7 +324,8 @@ the box. A derivation that reaches back to itself, through other derivations or
 `use=`, is a `Cycle` error; chains are bounded by `max_nesting`, and derived voxels
 count toward `max_voxels`. A voxel source is read, not copied, until a modifier
 changes it in place; every model made on the way, that copy included, must fit in
-what is left of `max_voxels`, and a model refused takes nothing from it. Every
+what is left of `max_voxels`, with the model it is made from when that one was made
+on the way too; a model refused takes nothing from it. Every
 modifier keeps the origin within 65536 units.
 
 ### Grids: extrude and lathe
@@ -371,7 +372,9 @@ as its source `grid:NAME:STEP`, and may go on with modifiers:
   radius and key in a row make one cylinder. The result is a model of primitives,
   closed: where two rings touch, a cap the other ring covers is left out, so rings
   of one radius join without a seam and translucent rings show no inner disk; rings
-  of two radii meet with the wider one's cap around the narrower. Its origin is the
+  of two radii meet on the wider one's whole cap, so a translucent wider ring shows
+  the disk under the narrower one, whose wall ends on that cap. A recolor that makes
+  a ring's key fully transparent leaves the ring it touched open there. Its origin is the
   foot of the axis, whatever the segments, and its unit 1/16.
 
 Fully transparent keys are empty. Grids have names of their own, apart from

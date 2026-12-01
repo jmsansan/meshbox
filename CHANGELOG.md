@@ -56,6 +56,11 @@ Primitives, composition and derived models.
   the crease are smooth within rounding, and a model's `crease=` needs smooth normals
   somewhere; `meshbox.json` lists at most 262144 nodes, `Export::node_count` counts
   them; the package ships `docs/*.md`.
+  A second pass: a grid may take a modifier's name; fan and merged triangles
+  without area are left out; a model whose place in meters leaves `f32` is refused;
+  voxel models and grids count toward the budget only once made; a model made on
+  the way counts while the next is made from it; a zero crease smooths only equal
+  normals; the lathe's joins of two radii are documented.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins

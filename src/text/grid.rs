@@ -59,14 +59,14 @@ impl<'a> Parser<'a, '_> {
             self.limits.max_voxel_side.min(MAX_EXACT_SIDE),
             "8x6",
         )?;
-        // A grid's cells are held as voxels are: they count toward `max_voxels`.
+        // A grid's cells are held as voxels are: they count toward `max_voxels`, once
+        // the grid resolves; one grid alone must fit.
         let cells = u64::from(width) * u64::from(height);
-        let total = self.voxels.saturating_add(cells);
         let fits = usize::try_from(cells)
             .ok()
             .and_then(|c| c.checked_mul(2))
             .is_some_and(|bytes| bytes <= isize::MAX as usize);
-        if !fits || total > self.limits.max_voxels {
+        if !fits || cells > self.limits.max_voxels {
             return Err(size_token.error(
                 ErrorCode::LimitExceeded,
                 format!(
@@ -75,7 +75,6 @@ impl<'a> Parser<'a, '_> {
                 ),
             ));
         }
-        self.voxels = total;
         let palette = header
             .option("palette")
             .map(|p| check_name(p).map(|_| p))
@@ -194,6 +193,20 @@ impl<'a> Parser<'a, '_> {
                     return None;
                 }
                 let [w, h] = def.size;
+                // Counted when the grid is made, so that a grid with errors takes
+                // nothing from the budget.
+                let total = self.voxels.saturating_add(u64::from(w) * u64::from(h));
+                if total > self.limits.max_voxels {
+                    self.errors.push(def.name.error(
+                        ErrorCode::LimitExceeded,
+                        format!(
+                            "With grid `{}`, the document has more voxels than the limit of {}",
+                            def.name.text, self.limits.max_voxels
+                        ),
+                    ));
+                    return None;
+                }
+                self.voxels = total;
                 let mut cells = vec![0u16; w as usize * h as usize];
                 let mut ok = true;
                 for &(y, row) in &def.rows {

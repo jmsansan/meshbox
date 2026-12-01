@@ -803,9 +803,9 @@ impl<'a> Parser<'a, '_> {
                 acc.saturating_mul(s as u64)
             }
         });
-        // Counted only once the model is accepted, so that a model refused leaves the
-        // budget to the models after it.
-        let total = self.voxels.saturating_add(cells);
+        // One model alone must fit here; the document's total is counted when the
+        // model is made, so that a model refused leaves the budget to the others.
+        let total = cells;
         // Two bytes a cell must fit in memory too, whatever the limits say.
         let fits = usize::try_from(cells)
             .ok()
@@ -829,7 +829,6 @@ impl<'a> Parser<'a, '_> {
                 ),
             ));
         }
-        self.voxels = total;
         let [width, depth, height] = size;
         let mut levels: Vec<(u32, Vec<(usize, Token<'a>)>)> = Vec::new();
         let mut level_lines: Vec<(u32, Position)> = Vec::new();
@@ -1017,6 +1016,19 @@ impl<'a> Parser<'a, '_> {
             let slots: HashMap<char, usize> =
                 keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
             let [w, d, _] = def.size;
+            let count: u64 = def.size.iter().map(|&s| u64::from(s)).product();
+            let total = self.voxels.saturating_add(count);
+            if total > self.limits.max_voxels {
+                self.errors.push(def.name.error(
+                    ErrorCode::LimitExceeded,
+                    format!(
+                        "With model `{}`, the document has more voxels than the limit of {}",
+                        def.name.text, self.limits.max_voxels
+                    ),
+                ));
+                continue;
+            }
+            self.voxels = total;
             let mut cells = vec![0u16; def.size.iter().map(|&s| s as usize).product()];
             let mut ok = true;
             for (y, rows) in &def.levels {
