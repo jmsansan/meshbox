@@ -505,7 +505,9 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
 `Document::parse` returns the first error; `meshbox::check` returns the errors it
 finds, up to 1000, ordered by position. It reports what it can rather than every
 fault: a line may stop being read at its first fault, and an error that follows from
-another may also be reported. Each `Error` has a stable `code`, a `message`, a
+another may also be reported. A model built on a model that failed, through `use=` or a derivation, is
+not checked further: its own errors show once the first model is fixed. A model left
+unmade because the voxel budget ran out after an earlier error counts as failed. Each `Error` has a stable `code`, a `message`, a
 1-based `position` when it concerns a place (line, and column counted in characters)
 and, for an error in an imported file, that file's name. The codes and their JSON names:
 
