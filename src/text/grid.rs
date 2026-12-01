@@ -8,7 +8,9 @@ use super::derive::{Built, Context};
 use super::lex::{Node, Token};
 use super::{Header, MAX_EXACT_SIDE, Parsed, Parser, check_name, duplicate, first_error, size};
 use crate::palette::Palette;
-use crate::primitive::{Group, Kind, MAX_SEGMENTS, MIN_SEGMENTS, Shape, ShapeModel, bounds};
+use crate::primitive::{
+    Group, Kind, MAX_SEGMENTS, MIN_SEGMENTS, NO_FACES, Shape, ShapeModel, bounds,
+};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode};
 
@@ -57,6 +59,23 @@ impl<'a> Parser<'a, '_> {
             self.limits.max_voxel_side.min(MAX_EXACT_SIDE),
             "8x6",
         )?;
+        // A grid's cells are held as voxels are: they count toward `max_voxels`.
+        let cells = u64::from(width) * u64::from(height);
+        let total = self.voxels.saturating_add(cells);
+        let fits = usize::try_from(cells)
+            .ok()
+            .and_then(|c| c.checked_mul(2))
+            .is_some_and(|bytes| bytes <= isize::MAX as usize);
+        if !fits || total > self.limits.max_voxels {
+            return Err(size_token.error(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "With grid `{}`, the document has more voxels than the limit of {}",
+                    name.text, self.limits.max_voxels
+                ),
+            ));
+        }
+        self.voxels = total;
         let palette = header
             .option("palette")
             .map(|p| check_name(p).map(|_| p))
@@ -281,11 +300,22 @@ pub(super) fn make(
                 .filter(|(_, u)| **u)
                 .map(|(&(k, _), _)| k)
                 .collect();
+            // Where two rings touch, a cap the other ring covers is inside the solid:
+            // it is left out, so that translucent rings show no inner disk.
+            let touching = |a: usize, b: usize| runs[a].0 + runs[a].1 == runs[b].0;
             let shapes: Vec<Shape> = runs
                 .iter()
-                .map(|&(y, height, radius, cell)| {
+                .enumerate()
+                .map(|(i, &(y, height, radius, cell))| {
                     let key = palette.keys[cell as usize - 1].0;
                     let k = keys.iter().position(|&c| c == key).unwrap_or(0) as u16;
+                    let mut slots = [k; Group::ALL.len()];
+                    if i + 1 < runs.len() && touching(i, i + 1) && runs[i + 1].2 >= radius {
+                        slots[0] = NO_FACES;
+                    }
+                    if i > 0 && touching(i - 1, i) && runs[i - 1].2 >= radius {
+                        slots[1] = NO_FACES;
+                    }
                     Shape {
                         kind: Kind::Cylinder {
                             radius: radius as f32,
@@ -293,18 +323,16 @@ pub(super) fn make(
                             segments,
                         },
                         at: [0.0, y as f32, 0.0],
-                        keys: [k; Group::ALL.len()],
+                        keys: slots,
                         place: None,
                         smooth: None,
                     }
                 })
                 .collect();
             let bounds = bounds(&shapes);
-            let origin = [
-                (bounds.0[0] + bounds.1[0]) / 2.0,
-                bounds.0[1],
-                (bounds.0[2] + bounds.1[2]) / 2.0,
-            ];
+            // The pivot is the foot of the axis, even when an odd number of segments
+            // makes the box lopsided around it.
+            let origin = [0.0, bounds.0[1], 0.0];
             Ok(Built::Shapes(ShapeModel {
                 name: name.to_owned(),
                 palette: grid.palette,

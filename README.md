@@ -251,8 +251,10 @@ voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
 - The default origin is the middle of the base of the box around the parts, mirrored
   copies aside. A used model counts as the box around its own box, turned and
   scaled: exact for quarter turns, and larger than the geometry for other angles.
-- Parts keep the order of their lines, mirrored copies included, so that
-  translucent parts blend in the order they are written.
+- Parts keep the order of their lines, mirrored copies included: a model's own
+  primitives in their order, then the models it uses in theirs. Translucent
+  triangles blend in that order, so a translucent primitive written after a
+  translucent used model is still drawn before it.
 - A model's mesh (`Document::mesh`, `Export::meshes`) merges the meshes of the
   models it uses where its parts put them, its own shapes' opaque triangles first. In
   a glb, each part that uses a model is instead a child node with its own `matrix`
@@ -367,7 +369,10 @@ as its source `grid:NAME:STEP`, and may go on with modifiers:
   becomes a ring of `N` sides (3 to 64), one unit high, whose radius reaches the
   outer edge of the row's outermost cell, in that cell's key. Rings of the same
   radius and key in a row make one cylinder. The result is a model of primitives,
-  closed, with its origin at the axis's foot and its unit 1/16.
+  closed: where two rings touch, a cap the other ring covers is left out, so rings
+  of one radius join without a seam and translucent rings show no inner disk; rings
+  of two radii meet with the wider one's cap around the narrower. Its origin is the
+  foot of the axis, whatever the segments, and its unit 1/16.
 
 Fully transparent keys are empty. Grids have names of their own, apart from
 models.

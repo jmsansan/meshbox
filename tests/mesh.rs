@@ -318,7 +318,7 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         ("fence_post".to_owned(), 904826944957163562),
         ("well".to_owned(), 7556251594313454025),
         ("fence".to_owned(), 3683608553255092159),
-        ("barrel".to_owned(), 3123007543534437440),
+        ("barrel".to_owned(), 1721752486838953768),
         ("cottage".to_owned(), 14247702699787488990),
         ("chest_frost".to_owned(), 2818994075312590682),
     ];
@@ -395,4 +395,54 @@ fn a_model_over_the_triangle_limit_stops_before_its_mesh_is_made() {
     };
     let e = d.mesh_with("m", &limits).unwrap_err();
     assert_eq!(e.code, meshbox::ErrorCode::LimitExceeded);
+}
+
+#[test]
+fn review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n  r #ff0000\n";
+    // A model may be named `grid` and derived from.
+    let d = Document::parse(&format!(
+        "{p}model grid palette=p\n  box size=1x1x1 key=w\nmodel copy = grid:flip_x\n"
+    ))
+    .unwrap();
+    assert!(d.shape_model("copy").is_some());
+    // Grids count toward the voxel budget; a refused model takes nothing from it.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let grid = format!("{p}grid g 3x1 palette=p\n  www\n");
+    assert_eq!(
+        meshbox::check_with(&grid, &limits)[0].code,
+        meshbox::ErrorCode::LimitExceeded
+    );
+    let text = format!(
+        "{p}voxels big 3x1x1 palette=p\n  level 0\n    www\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    // A tiny cylinder far out keeps both caps, though their first corners round onto
+    // a line.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let mesh = d.mesh("m").unwrap();
+    for up in [1.0, -1.0] {
+        assert!(mesh.normals.contains(&[0.0, up, 0.0]), "{up}");
+    }
+    // At the default crease, an 8-segment cylinder's 45-degree joins are all smooth.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth\n  cylinder radius=1 height=1 segments=8 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 2 + 8 * 2);
+    // A model's crease needs smooth normals on some primitive.
+    let bad = format!("{p}model m palette=p normals=flat crease=30\n  box size=1x1x1 key=w\n");
+    assert_eq!(
+        Document::parse(&bad).unwrap_err().code,
+        meshbox::ErrorCode::InvalidArgument
+    );
+    let good = format!("{p}model m palette=p crease=30\n  box size=1x1x1 key=w normals=smooth\n");
+    assert!(Document::parse(&good).is_ok());
+    // Node counts, without listing the nodes.
+    let d = Document::parse(&format!("{p}model leaf palette=p\n  box size=1x1x1 key=w\nmodel two palette=p\n  use=leaf\n  use=leaf at=2,0,0\n")).unwrap();
+    let export = d.export().unwrap();
+    assert_eq!(export.node_count("two"), 3);
+    assert_eq!(export.nodes("two").len(), 3);
+    assert_eq!(export.node_count("leaf"), 0);
 }

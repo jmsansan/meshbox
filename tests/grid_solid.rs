@@ -69,7 +69,24 @@ model pot = grid:profile:lathe(12):scale(16)
     assert_eq!(m.shape_count(), 3);
     assert_eq!(m.unit(), 1.0);
     let mesh = d.mesh("pot").unwrap();
-    assert!(closed(&mesh));
+    // Each ring's 24 side triangles and 10 a cap, but the caps the next ring covers:
+    // the top of the lowest and the bottom of the highest.
+    assert_eq!(mesh.stats().triangles, 3 * 24 + 4 * 10);
+    // Rings of one radius and two keys touch without caps between them: closed.
+    let d = doc("grid g 2x2 palette=p
+  wr
+  wg
+model can = grid:g:lathe(8)
+");
+    let can = d.mesh("can").unwrap();
+    assert!(closed(&can));
+    assert_eq!(can.stats().triangles, 2 * 16 + 2 * 6);
+    // The pivot is the axis's foot, whatever the segments.
+    let d = doc("grid g 1x1 palette=p
+  w
+model odd = grid:g:lathe(3)
+");
+    assert_eq!(d.shape_model("odd").unwrap().origin(), [0.0, 0.0, 0.0]);
     // The side walls: the radius of each band of height.
     for t in mesh.indices.chunks(3) {
         let n = mesh.normals[t[0] as usize];

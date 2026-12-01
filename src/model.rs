@@ -157,11 +157,29 @@ fn merge(
             ),
         ));
     }
+    // Reserved fallibly, so that a mesh past what this platform can hold is refused
+    // rather than a panic.
+    fn room<T>(count: u64, model: &ShapeModel) -> Result<Vec<T>> {
+        let mut v = Vec::new();
+        usize::try_from(count)
+            .ok()
+            .and_then(|n| v.try_reserve_exact(n).ok())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::LimitExceeded,
+                    format!(
+                        "Model `{}` meshes to more than this platform can hold",
+                        model.name
+                    ),
+                )
+            })?;
+        Ok(v)
+    }
     let mut mesh = Mesh {
-        positions: Vec::with_capacity(count as usize),
-        normals: Vec::with_capacity(count as usize),
-        uvs: Vec::with_capacity(count as usize),
-        indices: Vec::with_capacity(triangles as usize * 3),
+        positions: room(count, model)?,
+        normals: room(count, model)?,
+        uvs: room(count, model)?,
+        indices: room(triangles.saturating_mul(3), model)?,
         ..Mesh::default()
     };
     let mut bases = Vec::with_capacity(pieces.len());
@@ -194,8 +212,14 @@ fn merge(
             let flip = place.is_some_and(|(_, t)| t.flip);
             for t in indices.chunks(3) {
                 let (b, c) = if flip { (t[2], t[1]) } else { (t[1], t[2]) };
-                mesh.indices
-                    .extend_from_slice(&[base + t[0], base + b, base + c]);
+                let corners = [base + t[0], base + b, base + c];
+                // A triangle that a used model's scale collapses to a line or a point,
+                // in `f32`, is left out.
+                let p = corners.map(|i| mesh.positions[i as usize].map(|v| (v + 0.0).to_bits()));
+                if p[0] == p[1] || p[1] == p[2] || p[0] == p[2] {
+                    continue;
+                }
+                mesh.indices.extend_from_slice(&corners);
             }
         }
         if !translucent {
@@ -239,6 +263,8 @@ pub(crate) struct TreeNode {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Graph {
     models: HashMap<Entry, GraphModel>,
+    /// The glb nodes each model makes, itself and the parts under it.
+    count: HashMap<Entry, usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -286,7 +312,15 @@ impl Graph {
                 ));
             }
         }
-        Ok(Graph { models })
+        Ok(Graph { models, count })
+    }
+
+    /// The nodes of `root`'s glb tree: 0 for a model that uses no other.
+    pub(crate) fn node_count(&self, root: Entry) -> usize {
+        match self.models.get(&root) {
+            Some(m) if !m.uses.is_empty() => self.count.get(&root).copied().unwrap_or(0),
+            _ => 0,
+        }
     }
 
     fn postorder(&self, root: Entry) -> Vec<Entry> {
@@ -367,14 +401,13 @@ pub(crate) struct Tri {
 /// is not finite.
 pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tri>)> {
     let order = postorder(doc, &[root]);
-    // Each model's own triangles, and the count of its whole, before any is moved.
-    let mut own: HashMap<Entry, (Vec<Tri>, Vec<Tri>)> = HashMap::new();
+    // The count of each model's whole, before any triangle is kept: each model's own
+    // are made, counted and dropped, then made again when they are moved.
     let mut whole: HashMap<Entry, u64> = HashMap::new();
     // How many parts use each model, to drop its triangles after the last.
     let mut users: HashMap<Entry, usize> = HashMap::new();
     for &e in &order {
-        let tris = own_triangles(doc, e, max)?;
-        let mut count = (tris.0.len() + tris.1.len()) as u64;
+        let mut count = own_triangles(doc, e, max).map(|(o, c)| (o.len() + c.len()) as u64)?;
         for u in uses(doc, e) {
             count = count.saturating_add(whole[&u.model]);
             *users.entry(u.model).or_default() += 1;
@@ -383,11 +416,10 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
             return None;
         }
         whole.insert(e, count);
-        own.insert(e, tris);
     }
     let mut memo: HashMap<Entry, (Vec<Tri>, Vec<Tri>)> = HashMap::new();
     for e in order {
-        let (mut opaque, mut clear) = own.remove(&e).unwrap_or_default();
+        let (mut opaque, mut clear) = own_triangles(doc, e, max)?;
         if let Source::Shapes(m) = doc.source(e) {
             for u in &m.uses {
                 let (origin, unit) = match doc.source(u.model) {

@@ -24,6 +24,12 @@ const MAX_MODIFIERS: usize = 16;
 /// that chains of copies stay small in memory.
 pub(crate) const MAX_DERIVED_PARTS: usize = 1 << 18;
 
+/// The modifiers' names, without their arguments.
+const MODIFIER_NAMES: &[&str] = &[
+    "flip_x", "flip_y", "flip_z", "rotate_x", "rotate_y", "rotate_z", "scale", "offset", "recolor",
+    "swap", "hollow", "pad", "crop", "outline", "extrude", "lathe",
+];
+
 const MODIFIERS: &str = "`flip_x`, `flip_y`, `flip_z`, `rotate_x(90)`, `rotate_y(90)`, \
 `rotate_z(90)`, `scale(n)`, `offset(x,y,z)`, `recolor(PALETTE)`, `swap(a,b)`, `hollow`, \
 `pad(n)`, `crop` or `outline(KEY)`";
@@ -266,14 +272,21 @@ impl<'a> Parser<'a, '_> {
             ));
         }
         no_children(node, "a derived model")?;
-        let mut parts = pieces(chain.text).into_iter();
+        let all = pieces(chain.text);
+        // `grid:NAME:step` takes a grid, unless what follows `grid:` is a modifier:
+        // then `grid` is a model's name, as any other.
+        let names_grid = all.get(1).is_some_and(|(_, next)| {
+            let base = next.split('(').next().unwrap_or(next);
+            !MODIFIER_NAMES.contains(&base)
+        });
+        let mut parts = all.into_iter();
         let (_, source) = parts.next().unwrap_or((0, ""));
         let source = Token {
             text: source,
             pos: chain.pos,
         };
         check_name(source)?;
-        let (source, grid) = if source.text == "grid" {
+        let (source, grid) = if source.text == "grid" && names_grid {
             let piece =
                 |p: Option<(usize, &'a str)>, what: &str| match p {
                     Some((offset, text)) if !text.is_empty() => Ok(Token {
@@ -404,11 +417,23 @@ fn key_in(palette: &Palette, key: char, token: Token) -> Result<usize, Error> {
 /// Applies `def`'s modifiers to `model`, the resolved source, from left to right.
 /// A voxel source is read, not copied, until a modifier changes it in place, so
 /// that every model made on the way, the copy included, is held to the budget.
-pub(super) fn apply(def: &DerivedDef, model: &Built, ctx: &mut Context) -> Result<Built, Error> {
-    match model {
-        Built::Failed => Ok(Built::Failed),
-        Built::Voxels(source) => {
-            let mut m = Cow::Borrowed(source);
+pub(super) fn apply(
+    def: &DerivedDef,
+    model: Cow<'_, Built>,
+    ctx: &mut Context,
+) -> Result<Built, Error> {
+    // A model made for this derivation, as from a grid, is owned and never copied.
+    let (voxels_source, shapes_source) = match model {
+        Cow::Owned(Built::Voxels(v)) => (Some(Cow::Owned(v)), None),
+        Cow::Borrowed(Built::Voxels(v)) => (Some(Cow::Borrowed(v)), None),
+        Cow::Owned(Built::Shapes(s)) => (None, Some(Cow::Owned(s))),
+        Cow::Borrowed(Built::Shapes(s)) => (None, Some(Cow::Borrowed(s))),
+        _ => (None, None),
+    };
+    match (voxels_source, shapes_source) {
+        (None, None) => Ok(Built::Failed),
+        (Some(source), _) => {
+            let mut m = source;
             for (token, modifier) in &def.modifiers {
                 m = Cow::Owned(voxels(m, *token, modifier, ctx)?);
             }
@@ -435,7 +460,7 @@ pub(super) fn apply(def: &DerivedDef, model: &Built, ctx: &mut Context) -> Resul
             ctx.voxels = total;
             Ok(Built::Voxels(m))
         }
-        Built::Shapes(source) => {
+        (None, Some(source)) => {
             if def.voxels {
                 return Err(def.source.error(
                     ErrorCode::InvalidArgument,
@@ -455,7 +480,7 @@ pub(super) fn apply(def: &DerivedDef, model: &Built, ctx: &mut Context) -> Resul
                     format!("Derived models copy more than {MAX_DERIVED_PARTS} parts in all"),
                 ));
             }
-            let mut m = source.clone();
+            let mut m = source.into_owned();
             m.name = def.name.text.to_owned();
             for (token, modifier) in &def.modifiers {
                 shapes(&mut m, *token, modifier, ctx)?;

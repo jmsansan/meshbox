@@ -803,7 +803,9 @@ impl<'a> Parser<'a, '_> {
                 acc.saturating_mul(s as u64)
             }
         });
-        self.voxels = self.voxels.saturating_add(cells);
+        // Counted only once the model is accepted, so that a model refused leaves the
+        // budget to the models after it.
+        let total = self.voxels.saturating_add(cells);
         // Two bytes a cell must fit in memory too, whatever the limits say.
         let fits = usize::try_from(cells)
             .ok()
@@ -818,7 +820,7 @@ impl<'a> Parser<'a, '_> {
                 ),
             ));
         }
-        if self.voxels > self.limits.max_voxels {
+        if total > self.limits.max_voxels {
             return Err(size_token.error(
                 ErrorCode::LimitExceeded,
                 format!(
@@ -827,6 +829,7 @@ impl<'a> Parser<'a, '_> {
                 ),
             ));
         }
+        self.voxels = total;
         let [width, depth, height] = size;
         let mut levels: Vec<(u32, Vec<(usize, Token<'a>)>)> = Vec::new();
         let mut level_lines: Vec<(u32, Position)> = Vec::new();
