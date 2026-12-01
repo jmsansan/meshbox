@@ -110,8 +110,7 @@ pub(crate) fn build(
         };
         if let Source::Shapes(m) = doc.source(e) {
             if whole && !m.uses.is_empty() {
-                let mut whole = merge(m, &own, &built, limits, vertices)?;
-                whole.weld();
+                let whole = merge(m, &own, &built, limits, vertices)?;
                 built.whole.insert(e, whole);
             }
         }

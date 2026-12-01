@@ -251,7 +251,7 @@ fn the_same_model_gives_the_same_bytes() {
     ];
     assert_eq!(
         golden,
-        [0xd07e182812c5d2c6, 0x2bdd0f542153bc29],
+        [0x86cc8a6baaab693c, 0x6b6b76ef28da40cf],
         "{golden:x?}"
     );
 }
@@ -313,11 +313,11 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         })
         .collect();
     let expected: Vec<(String, u64)> = vec![
-        ("mushroom".to_owned(), 2297216457778788592),
-        ("chest".to_owned(), 932873872145676552),
-        ("fence_post".to_owned(), 8970854644528260081),
+        ("mushroom".to_owned(), 4617689817319154347),
+        ("chest".to_owned(), 12330553668500654426),
+        ("fence_post".to_owned(), 11905619498487557074),
         ("well".to_owned(), 17814713038400189093),
-        ("fence".to_owned(), 8714724836204646063),
+        ("fence".to_owned(), 16135873024284658575),
         ("barrel".to_owned(), 5860093711879086688),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");

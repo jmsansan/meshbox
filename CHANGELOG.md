@@ -35,8 +35,9 @@
   `grid:NAME:lathe(N)` turns it as a profile about its left column into rings of
   `N` sides, each colored by its row's outermost cell. Either may go on with
   modifiers. The showcase gains a fence and a barrel.
-- Mesh cleanup (#22): vertices of equal position, normal and UV are welded in every
-  mesh, the first kept, so voxel meshes share corners (their golden hashes change).
+- Mesh cleanup (#22): vertices of equal position, normal and UV are welded in the
+  mesh of a model of primitives, the first kept; voxel meshes keep four vertices a
+  rectangle, which keeps meshing 64 cubed fast.
   `normals=smooth` on a model or a primitive averages, at each corner, the normals of
   a shape's faces of one key meeting under `crease=` degrees (default 45). The vertex
   limit stops meshing as the triangle limit does. `meshbox.json` gains each model's

@@ -397,9 +397,11 @@ imports (or 256, whichever is less).
   voxel is kept, and so are both faces between different translucent keys. Faces of
   one key and direction in a plane are merged into rectangles by greedy meshing, in a
   fixed order, so the same text gives the same bytes.
-  Vertices of equal position, normal and UV are then welded, the first of each in
-  the order they are made kept, so a vertex is shared wherever its faces agree.
-  `max_vertices` counts the vertices as they are made, before welding.
+  Each rectangle has its own four vertices. In a model of primitives, vertices of
+  equal position, normal and UV are welded, the first of each in the order they are
+  made kept, so a vertex is shared wherever its faces agree; `max_vertices` counts
+  them as they are made, before welding. A composed model's merged mesh joins its
+  parts' meshes as they are.
 - **The palette texture.** Every palette of a document in one RGBA8 image, one row
   per palette and one texel per key; each key's UV is its texel's center. Every model
   of a document samples this one texture, so a renderer can draw them all with one

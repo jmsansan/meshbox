@@ -48,8 +48,8 @@ impl Mesh {
     pub(crate) fn weld(&mut self) {
         let n = self.positions.len();
         let bits = |v: f32| (v + 0.0).to_bits();
-        let mut first: std::collections::HashMap<[u32; 8], u32> =
-            std::collections::HashMap::with_capacity(n);
+        let mut first: std::collections::HashMap<[u32; 8], u32, Fast> =
+            std::collections::HashMap::with_capacity_and_hasher(n, Fast);
         let mut to = Vec::with_capacity(n);
         let mut kept = 0usize;
         for i in 0..n {
@@ -125,5 +125,40 @@ impl Mesh {
         }
         out.extend((self.translucent_start as u64).to_le_bytes());
         out
+    }
+}
+
+/// A fast hash of a vertex's bits for welding: a multiply and a rotate per word, as
+/// rustc's own hasher does. Its order never shows, since welding keeps the first of
+/// equal vertices in vertex order.
+#[derive(Clone, Copy, Default)]
+struct Fast;
+
+impl std::hash::BuildHasher for Fast {
+    type Hasher = FastHasher;
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(4) {
+            let mut word = [0u8; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u32(u32::from_le_bytes(word));
+        }
+    }
+    fn write_u32(&mut self, word: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(word)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u32(n as u32);
+        self.write_u32((n as u64 >> 32) as u32);
+    }
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
