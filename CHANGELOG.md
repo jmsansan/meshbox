@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-01)
+
+Primitives, composition and derived models.
 
 - Low-poly primitives (#18): `model NAME palette=P [unit=U] [origin=x,y,z]` with one
   primitive per line: `box`, `wedge` (a ramp), `prism` (a gable roof), `cylinder` and

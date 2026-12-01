@@ -21,12 +21,13 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence and a barrel, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage and a frosty chest, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): six props for a small forest game
-sharing one palette, as `meshbox render` draws them. Three are voxels; the well is
-made of primitives; the fence is a grid stood up and the barrel a grid turned on a
-lathe.
+The [showcase](examples/showcase.meshbox): eight props for a small forest game, as
+`meshbox render` draws them. Three are voxels; the well and the cottage are made of
+primitives, the cottage's second window a mirrored copy of its first; the fence is a
+grid stood up and the barrel a grid turned on a lathe; the frosty chest is the chest
+recolored into a palette derived from the first.
 
 ## Capabilities
 

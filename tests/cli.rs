@@ -723,10 +723,8 @@ fn meshbox_json_matches_its_documented_schema() {
     let d = dir("schema");
     let file = d.join("art.meshbox");
     let text = format!(
-        "{}{VALID}model scene palette=showcase_props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\n",
+        "{}{VALID}model scene palette=props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\n",
         include_str!("../examples/showcase.meshbox")
-            .replace("palette props", "palette showcase_props")
-            .replace("palette=props", "palette=showcase_props")
     );
     std::fs::write(&file, text).unwrap();
     let out = d.join("out");
