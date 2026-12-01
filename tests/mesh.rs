@@ -553,3 +553,34 @@ fn fourth_review_before_0_2_0() {
             .is_ok()
     );
 }
+
+#[test]
+fn fifth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // The triangles written are those counted, so a mesh never passes its limit.
+    let d = Document::parse(&format!("{p}model m palette=p unit=0.1 origin=0,0,0\n  cylinder radius=0.0625 height=1 segments=16 at=65536,0,65536 key=w\n")).unwrap();
+    let written = d.mesh("m").unwrap().stats().triangles;
+    let limits = meshbox::Limits {
+        max_triangles: written,
+        ..meshbox::Limits::default()
+    };
+    assert_eq!(
+        d.mesh_with("m", &limits).unwrap().stats().triangles,
+        written
+    );
+    let limits = meshbox::Limits {
+        max_triangles: written - 1,
+        ..meshbox::Limits::default()
+    };
+    assert!(d.mesh_with("m", &limits).is_err());
+    // Once a document has an error, nothing more is charged to the voxel budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}nonsense\nvoxels big 2x1x1 palette=p\n  level 0\n    ww\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}

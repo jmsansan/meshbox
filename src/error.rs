@@ -199,11 +199,13 @@ impl Ord for Ranked {
 
 impl Errors {
     pub(crate) fn push(&mut self, error: Error) {
+        // Counted whether kept or not, so that `found` tells that an error was found.
+        let order = self.found;
+        self.found += 1;
         if !self.keeps(error.position) {
             return;
         }
-        let key = (error.position, self.found);
-        self.found += 1;
+        let key = (error.position, order);
         self.heap.push(Ranked { key, error });
         if self.heap.len() > MAX_ERRORS {
             self.heap.pop();

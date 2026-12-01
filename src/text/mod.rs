@@ -1024,7 +1024,9 @@ impl<'a> Parser<'a, '_> {
             let total = self.voxels.saturating_add(count);
             // A model whose levels have errors is not made, and takes nothing from the
             // budget; its keys are still checked.
-            let made = def.body_ok;
+            // Once the document has an error it fails: nothing more is made, and the
+            // budget is not charged, so that no model gets a limit it would not meet.
+            let made = def.body_ok && self.errors.found() == 0;
             if made && total > self.limits.max_voxels {
                 self.errors.push(def.name.error(
                     ErrorCode::LimitExceeded,

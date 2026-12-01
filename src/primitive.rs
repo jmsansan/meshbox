@@ -904,8 +904,10 @@ pub(crate) fn mesh(
         }
         for i in 1..corners.len() as u32 - 1 {
             let t = [base, base + i, base + i + 1];
-            // A fan triangle whose corners round onto a line has no area: left out.
-            if collapsed(t.map(|v| mesh.positions[v as usize])) {
+            // A fan triangle whose corners round onto a line has no area: left out,
+            // judged in units as `polygons` counts it, so that the count holds.
+            let i = i as usize;
+            if collapsed([corners[0], corners[i], corners[i + 1]]) {
                 continue;
             }
             mesh.indices.extend_from_slice(&t);
