@@ -70,7 +70,8 @@ Primitives, composition and derived models.
   triangles with area count toward the triangle limit.
   A fifth: a primitive writes exactly the fan triangles it counts, those with area in
   meters, in its mesh and its preview; past the voxel budget, a document that
-  already has an error is not told so again, and its other diagnostics stay.
+  already has an error is not told so again, and the model, not made, still has its
+  keys checked.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins

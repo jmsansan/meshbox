@@ -1024,7 +1024,7 @@ impl<'a> Parser<'a, '_> {
             let total = self.voxels.saturating_add(count);
             // A model whose levels have errors is not made, and takes nothing from the
             // budget; its keys are still checked.
-            let made = def.body_ok;
+            let mut made = def.body_ok;
             if made && total > self.limits.max_voxels {
                 // Past the budget, a document that already has an error is not told so
                 // again: a malformed model may be what filled it.
@@ -1037,7 +1037,8 @@ impl<'a> Parser<'a, '_> {
                         ),
                     ));
                 }
-                continue;
+                // Not made, but its keys are still checked.
+                made = false;
             }
             let mut cells = if made {
                 vec![0u16; def.size.iter().map(|&s| s as usize).product()]

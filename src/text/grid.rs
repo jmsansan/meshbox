@@ -200,7 +200,7 @@ impl<'a> Parser<'a, '_> {
                 // Counted when the grid is made, so that a grid with errors takes
                 // nothing from the budget.
                 let total = self.voxels.saturating_add(u64::from(w) * u64::from(h));
-                let made = def.body_ok;
+                let mut made = def.body_ok;
                 if made && total > self.limits.max_voxels {
                     // As for voxel models: not told again past an earlier error.
                     if self.errors.found() == 0 {
@@ -212,7 +212,8 @@ impl<'a> Parser<'a, '_> {
                             ),
                         ));
                     }
-                    return None;
+                    // Not made, but its keys are still checked.
+                    made = false;
                 }
                 let mut cells = if made {
                     vec![0u16; w as usize * h as usize]

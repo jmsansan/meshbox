@@ -618,3 +618,23 @@ fn sixth_review_before_0_2_0() {
         assert!(d.mesh_with("m", &limits).is_ok());
     }
 }
+
+#[test]
+fn seventh_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\npalette q\n  r #ff0000\n";
+    // Past the budget, after an earlier error, a model is not made but still checked.
+    let text = format!(
+        "{p}bogus\nvoxels full 256x256x256 palette=p\nvoxels v 1x1x1 palette=p\n  level 0\n    z\n"
+    );
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
+    let text = format!("{p}bogus\nvoxels full 256x256x256 palette=p\ngrid g 1x1 palette=p\n  z\n");
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
+}
