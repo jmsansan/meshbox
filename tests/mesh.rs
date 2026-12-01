@@ -489,3 +489,37 @@ fn second_review_before_0_2_0() {
     let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,1 key=w\n")).unwrap();
     assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
 }
+
+#[test]
+fn third_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // A model refused for an unknown key takes nothing from the voxel budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}voxels bad 2x1x1 palette=p\n  level 0\n    wz\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::UnknownName);
+    let text = format!(
+        "{p}grid bad 2x1 palette=p\n  wz\ngrid g 1x1 palette=p\n  w\nmodel m = grid:g:extrude(1)\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    // Tiny but whole triangles survive a deep chain of small scales.
+    let mut text = format!("{p}model m0 palette=p unit=1 origin=0,0,0\n  plane size=1x1 key=w\n");
+    for i in 1..9 {
+        text.push_str(&format!(
+            "model m{i} palette=p unit=1 origin=0,0,0\n  use=m{} scale=0.0009765625\n",
+            i - 1
+        ));
+    }
+    let d = Document::parse(&text).unwrap();
+    assert_eq!(d.mesh("m8").unwrap().stats().triangles, 2);
+    // A zero crease joins only equal normals, however close the others are.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,0.0009765625 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
+}

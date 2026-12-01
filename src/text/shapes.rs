@@ -976,6 +976,7 @@ impl<'a> Parser<'a, '_> {
                     });
                     match applied {
                         Ok(Built::Shapes(m)) if !fits_f32(&m) => {
+                            ctx.parts = ctx.parts.saturating_sub(m.shapes.len() + m.uses.len());
                             self.errors.push(def.name.error(
                                 ErrorCode::LimitExceeded,
                                 format!(

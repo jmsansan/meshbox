@@ -1028,7 +1028,6 @@ impl<'a> Parser<'a, '_> {
                 ));
                 continue;
             }
-            self.voxels = total;
             let mut cells = vec![0u16; def.size.iter().map(|&s| s as usize).product()];
             let mut ok = true;
             for (y, rows) in &def.levels {
@@ -1066,6 +1065,7 @@ impl<'a> Parser<'a, '_> {
             if !ok {
                 continue;
             }
+            self.voxels = total;
             let origin =
                 def.origin
                     .unwrap_or([def.size[0] as f32 / 2.0, 0.0, def.size[1] as f32 / 2.0]);

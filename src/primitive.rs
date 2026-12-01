@@ -516,7 +516,14 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 /// Whether a triangle has no area in `f32`: its two edges' cross product is zero.
 pub(crate) fn collapsed(p: [[f32; 3]; 3]) -> bool {
-    cross(sub(p[1], p[0]), sub(p[2], p[0])) == [0.0; 3]
+    let scaled = |v: [f32; 3]| {
+        let largest = v[0].abs().max(v[1].abs()).max(v[2].abs());
+        (largest > 0.0).then(|| v.map(|c| c / largest))
+    };
+    match (scaled(sub(p[1], p[0])), scaled(sub(p[2], p[0]))) {
+        (Some(a), Some(b)) => cross(a, b) == [0.0; 3],
+        _ => true,
+    }
 }
 
 /// The unnormalized normal of a polygon from every edge (Newell's method).
@@ -698,8 +705,13 @@ fn smoothed(faces: &[Flat], crease: u32) -> Vec<Vec<[f32; 3]>> {
                         // Within rounding of the crease is under it, so that a
                         // cylinder of 8 segments, 45 degrees a join, is smooth all
                         // around at the default crease.
-                        let tolerance = if crease == 0 { 0.0 } else { CREASE_TOLERANCE };
-                        if j == i || dot >= cos - tolerance {
+                        // A zero crease joins only equal normals, bit for bit.
+                        let under = if crease == 0 {
+                            m == *n
+                        } else {
+                            dot >= cos - CREASE_TOLERANCE
+                        };
+                        if j == i || under {
                             sum = [sum[0] + m[0], sum[1] + m[1], sum[2] + m[2]];
                         }
                     }
@@ -815,6 +827,9 @@ pub(crate) fn triangles(
                 normal,
                 key,
             };
+            if collapsed(t.corners) {
+                continue;
+            }
             if translucent {
                 clear.push(t);
             } else {

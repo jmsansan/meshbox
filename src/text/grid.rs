@@ -206,7 +206,6 @@ impl<'a> Parser<'a, '_> {
                     ));
                     return None;
                 }
-                self.voxels = total;
                 let mut cells = vec![0u16; w as usize * h as usize];
                 let mut ok = true;
                 for &(y, row) in &def.rows {
@@ -230,6 +229,9 @@ impl<'a> Parser<'a, '_> {
                         }
                         cells[y * w as usize + x] = k as u16 + 1;
                     }
+                }
+                if ok {
+                    self.voxels = total;
                 }
                 ok.then_some(Grid {
                     size: def.size,

@@ -370,7 +370,7 @@ as its source `grid:NAME:STEP`, and may go on with modifiers:
   becomes a ring of `N` sides (3 to 64), one unit high, whose radius reaches the
   outer edge of the row's outermost cell, in that cell's key. Rings of the same
   radius and key in a row make one cylinder. The result is a model of primitives,
-  closed: where two rings touch, a cap the other ring covers is left out, so rings
+  closed but where rings of two radii meet (below): where two rings touch, a cap the other ring covers is left out, so rings
   of one radius join without a seam and translucent rings show no inner disk; rings
   of two radii meet on the wider one's whole cap, so a translucent wider ring shows
   the disk under the narrower one, whose wall ends on that cap. A recolor that makes

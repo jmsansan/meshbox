@@ -444,8 +444,10 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
                     }
                 };
                 let (co, cc) = &memo[&u.model];
-                opaque.extend(co.iter().map(moved));
-                clear.extend(cc.iter().map(moved));
+                // A triangle a scale collapses is left out, as in the mesh.
+                let kept = |t: &Tri| !primitive::collapsed(t.corners);
+                opaque.extend(co.iter().map(moved).filter(kept));
+                clear.extend(cc.iter().map(moved).filter(kept));
                 let left = users.get_mut(&u.model)?;
                 *left -= 1;
                 if *left == 0 {

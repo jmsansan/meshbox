@@ -61,6 +61,10 @@ Primitives, composition and derived models.
   voxel models and grids count toward the budget only once made; a model made on
   the way counts while the next is made from it; a zero crease smooths only equal
   normals; the lathe's joins of two radii are documented.
+  A third: models and grids refused for their keys take nothing from the budget;
+  triangles without area are found without underflow, in meshes and previews;
+  a zero crease joins only equal normals; a derivation refused for its size gives
+  back its parts.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins
