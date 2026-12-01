@@ -222,3 +222,55 @@ fn errors_name_their_place() {
         ErrorCode::DuplicateName
     );
 }
+
+#[test]
+fn review_of_45_bounds_limits_and_keys() {
+    // Bounds of the corners: three segments of radius 2 reach -1 and 2 along X.
+    let d = document("  cylinder radius=2 height=1 segments=3 key=w\n");
+    let (min, max) = d.shape_model("m").unwrap().bounds();
+    assert_eq!((min[0], max[0]), (-1.0, 2.0));
+    assert_eq!(bounds(&d.mesh("m").unwrap()).0[0], -1.0);
+    // The cone, the plane and the cylinder along Z.
+    let m = mesh("cone radius=2 height=3 segments=4 at=1,0,1 key=w");
+    assert_eq!(bounds(&m), ([-1.0, 0.0, -1.0], [3.0, 3.0, 3.0]));
+    let m = mesh("plane size=3x2 at=0,1,0 key=w");
+    assert_eq!(bounds(&m), ([0.0, 1.0, 0.0], [3.0, 1.0, 2.0]));
+    // The plane's triangles wind counter-clockwise seen from +Y.
+    for t in m.indices.chunks(3) {
+        let p = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
+        let e1 = [p[1][0] - p[0][0], p[1][2] - p[0][2]];
+        let e2 = [p[2][0] - p[0][0], p[2][2] - p[0][2]];
+        // y of e1 × e2: positive when the turn is counter-clockwise from above.
+        assert!(e1[1] * e2[0] - e1[0] * e2[1] > 0.0);
+    }
+    let m = mesh("cylinder radius=2 height=3 segments=8 at=1,0,1 key=w");
+    assert_eq!((bounds(&m).0[2], bounds(&m).1[2]), (-1.0, 3.0));
+    // Sizes and scales too small to keep their sides apart are refused.
+    assert_eq!(
+        error("  box size=0.001x1x1 key=w\n").code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        error("  box size=1x1x1 scale=1,0.0001,1 key=w\n").code,
+        ErrorCode::InvalidArgument
+    );
+    // An unknown key is reported once, however many groups it keys.
+    let text = format!("{PALETTE}model m palette=p\n  box size=1x1x1 key=z\n");
+    assert_eq!(meshbox::check(&text).len(), 1);
+    // A key that only a group of another kind would take need not be in the palette.
+    let text =
+        format!("{PALETTE}model m palette=p\n  box size=1x1x1 key=w top=r bottom=r sides=r\n");
+    let d = Document::parse(&text).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().triangles, 12);
+    // A shape whose keys are all fully transparent makes nothing, within any limit.
+    let limits = meshbox::Limits {
+        max_triangles: 0,
+        max_vertices: 0,
+        ..meshbox::Limits::default()
+    };
+    let d = document("  sphere radius=1 segments=64 rings=64 key=x\n");
+    assert_eq!(d.mesh_with("m", &limits).unwrap().stats().triangles, 0);
+    let d = document("  sphere radius=1 segments=64 rings=64 key=w\n");
+    let e = d.mesh_with("m", &limits).unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded);
+}

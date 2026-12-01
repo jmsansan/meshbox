@@ -26,6 +26,8 @@ pub(crate) const MAX_SHAPES: usize = 4096;
 
 /// The largest scale of a part along an axis.
 pub(super) const MAX_SCALE: f32 = 1024.0;
+/// The smallest scale of a part along an axis.
+pub(super) const MIN_SCALE: f32 = 1.0 / 1024.0;
 
 const KINDS: &str = "`box`, `wedge`, `prism`, `cylinder`, `cone`, `sphere` or `plane`";
 
@@ -119,16 +121,17 @@ impl<'a> Options<'a> {
     }
 }
 
-/// A positive decimal of at most [`MAX_ORIGIN`] units.
+/// The smallest size of a primitive, in units: at any place within the bounds, its
+/// two sides stay apart in `f32`.
+const MIN_EXTENT: f32 = 1.0 / 64.0;
+
+/// A decimal from [`MIN_EXTENT`] to [`MAX_ORIGIN`] units.
 fn extent(token: Token) -> Parsed<f32> {
     match decimal(token.text) {
-        Some(v) if v > 0.0 && v <= MAX_ORIGIN => Ok(v),
+        Some(v) if (MIN_EXTENT..=MAX_ORIGIN).contains(&v) => Ok(v),
         Some(_) => Err(token.error(
             ErrorCode::InvalidArgument,
-            format!(
-                "A size is more than 0 and at most {MAX_ORIGIN} units, not `{}`",
-                token.text
-            ),
+            format!("A size is 1/64 to {MAX_ORIGIN} units, not `{}`", token.text),
         )),
         None => Err(token.error(
             ErrorCode::Syntax,
@@ -436,7 +439,7 @@ fn scaling(token: Token) -> Parsed<[f32; 3]> {
     for part in &parts {
         let at = token.at(offset);
         match decimal(part) {
-            Some(v) if v > 0.0 && v <= MAX_SCALE => values.push(v),
+            Some(v) if (MIN_SCALE..=MAX_SCALE).contains(&v) => values.push(v),
             Some(v) if v < 0.0 => {
                 return Err(Error::at(
                     at,
@@ -448,7 +451,7 @@ fn scaling(token: Token) -> Parsed<[f32; 3]> {
                 return Err(Error::at(
                     at,
                     ErrorCode::InvalidArgument,
-                    format!("A scale is more than 0 and at most {MAX_SCALE}, not `{part}`"),
+                    format!("A scale is 1/1024 to {MAX_SCALE}, not `{part}`"),
                 ));
             }
             None => {
@@ -715,7 +718,7 @@ impl<'a> Parser<'a, '_> {
                         let What::Shape { shape, .. } = &part.what else {
                             continue;
                         };
-                        for t in shape.keys {
+                        for t in face_keys(shape) {
                             let key = t.text.chars().next().unwrap_or('.');
                             if !palettes[p].keys.iter().any(|&(k, _)| k == key) {
                                 if self.errors.keeps(Some(t.pos)) {
@@ -866,14 +869,21 @@ impl<'a> Parser<'a, '_> {
                 )),
                 Def::Derived(d) => {
                     let def = &self.derived[d];
-                    let source = match def.grid {
+                    let made = match def.grid {
                         Some((token, how)) => match grids.get(def.source.text) {
                             Some(Some(g)) => grid::make(g, how, def.name.text, token, &ctx),
                             _ => Ok(Built::Failed),
                         },
-                        None => Ok(built[edges[n][0].0].clone()),
+                        None => Ok(Built::Failed),
                     };
-                    match source.and_then(|s| derive::apply(def, s, &mut ctx)) {
+                    let applied = made.and_then(|made| {
+                        let source = match def.grid {
+                            Some(_) => &made,
+                            None => &built[edges[n][0].0],
+                        };
+                        derive::apply(def, source, &mut ctx)
+                    });
+                    match applied {
                         Ok(b) => b,
                         Err(e) => {
                             self.errors.push(e);
@@ -930,7 +940,7 @@ impl<'a> Parser<'a, '_> {
         let mut used = vec![false; palette.keys.len()];
         for part in &def.parts {
             if let What::Shape { shape, .. } = &part.what {
-                for t in shape.keys {
+                for t in face_keys(shape) {
                     let key = t.text.chars().next().unwrap_or('.');
                     if let Some(i) = palette.keys.iter().position(|&(k, _)| k == key) {
                         used[i] = true;
@@ -949,7 +959,8 @@ impl<'a> Parser<'a, '_> {
         let mut uses: Vec<Use> = Vec::new();
         let mut slot_of: HashMap<&str, Slot> = HashMap::new();
         let mut edge = 0;
-        for part in &def.parts {
+        let (mut shape_lines, mut use_lines) = (Vec::new(), Vec::new());
+        for (line, part) in def.parts.iter().enumerate() {
             let slot = match &part.what {
                 What::Shape {
                     shape,
@@ -969,6 +980,7 @@ impl<'a> Parser<'a, '_> {
                             transform,
                         }),
                     });
+                    shape_lines.push(line);
                     Slot::Shape(shapes.len() - 1)
                 }
                 What::Use {
@@ -985,6 +997,7 @@ impl<'a> Parser<'a, '_> {
                         at: *at,
                         transform: Transform::new(*rotate, *scale),
                     });
+                    use_lines.push(line);
                     Slot::Use(uses.len() - 1)
                 }
                 // Mirrors are made once the origin is known.
@@ -1028,7 +1041,7 @@ impl<'a> Parser<'a, '_> {
             out[axis] = 2.0 * origin[axis] - at[axis];
             out
         };
-        for part in &def.parts {
+        for (line, part) in def.parts.iter().enumerate() {
             let What::Mirror { axis, of } = &part.what else {
                 continue;
             };
@@ -1046,6 +1059,7 @@ impl<'a> Parser<'a, '_> {
                         transform: transform.mirrored(*axis),
                     });
                     shapes.push(copy);
+                    shape_lines.push(line);
                     Slot::Shape(shapes.len() - 1)
                 }
                 Slot::Use(u) => {
@@ -1056,6 +1070,7 @@ impl<'a> Parser<'a, '_> {
                         copy.name = name.text.to_owned();
                     }
                     uses.push(copy);
+                    use_lines.push(line);
                     Slot::Use(uses.len() - 1)
                 }
             };
@@ -1063,6 +1078,10 @@ impl<'a> Parser<'a, '_> {
                 slot_of.insert(name.text, slot);
             }
         }
+        // Mirrored copies take the place of their line, so that translucent parts keep
+        // the order they are written in.
+        let shapes = in_order(shapes, &shape_lines);
+        let uses = in_order(uses, &use_lines);
         let bounds = around(&shapes, &uses);
         ShapeModel {
             name: def.name.text.to_owned(),
@@ -1075,4 +1094,25 @@ impl<'a> Parser<'a, '_> {
             bounds,
         }
     }
+}
+
+/// The keys of the groups a shape's faces are made in, each place in the text once:
+/// a key that only a group of another kind would take colors nothing.
+fn face_keys<'a>(shape: &ShapeDef<'a>) -> Vec<Token<'a>> {
+    let mut out: Vec<Token<'a>> = Vec::new();
+    for g in shape.kind.face_groups() {
+        let index = Group::ALL.iter().position(|a| a == g).unwrap_or(0);
+        let t = shape.keys[index];
+        if !out.iter().any(|o| o.pos == t.pos) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// `items` sorted by the line each came from, stably.
+fn in_order<T>(items: Vec<T>, lines: &[usize]) -> Vec<T> {
+    let mut paired: Vec<(usize, T)> = lines.iter().copied().zip(items).collect();
+    paired.sort_by_key(|(line, _)| *line);
+    paired.into_iter().map(|(_, item)| item).collect()
 }

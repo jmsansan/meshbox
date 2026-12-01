@@ -119,8 +119,8 @@ impl Frame {
             let pixels = span.div_euclid(SUBPIXEL) + i64::from(span % SUBPIXEL != 0);
             pixels.clamp(1, u32::MAX as i64) as u32
         };
-        frame.width = side(high(0) - low(0));
-        frame.height = side(high(1) - low(1));
+        frame.width = side(high(0).saturating_sub(low(0)));
+        frame.height = side(high(1).saturating_sub(low(1)));
         frame
     }
 

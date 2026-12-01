@@ -171,8 +171,9 @@ model wall palette=house unit=0.0625
 ```
 
 `model NAME palette=P` is made of primitives, one per line, in units of `unit=`
-meters (default `1/16`). Sizes are decimals; `WxDxH` is the width (along +X), depth
-(along +Z) and height (along +Y), as for voxels.
+meters (default `1/16`). Sizes and radii are decimals from 1/64 to 65536 units;
+`WxDxH` is the width (along +X), depth (along +Z) and height (along +Y), as for
+voxels.
 
 | Primitive | Options | Placed by `at=x,y,z` (default `0,0,0`) | Face groups |
 | --- | --- | --- | --- |
@@ -181,17 +182,19 @@ meters (default `1/16`). Sizes are decimals; `WxDxH` is the width (along +X), de
 | `prism` (a gable roof) | `size=WxDxH` | its minimum corner; the ridge runs along Z at the middle of X | `top` (both slopes), `bottom`, `front`, `back` |
 | `cylinder` | `radius=`, `height=`, `segments=` (3 to 64, default 8) | the center of its base | `top`, `bottom`, `sides` |
 | `cone` | `radius=`, `height=`, `segments=` | the center of its base | `bottom`, `sides` |
-| `sphere` | `radius=`, `segments=`, `rings=` (2 to 64, default half the segments) | its center | `top` and `bottom` (the caps), `sides` |
+| `sphere` | `radius=`, `segments=`, `rings=` (2 to 64, default half the segments, at least 2) | its center | `top` and `bottom` (the caps), `sides` |
 | `plane` | `size=WxD` | its minimum corner; one-sided, facing +Y | none |
 
 - `key=` colors the whole shape. A group's option overrides it for those faces;
   `sides=` sets every group between the top and the bottom, and a named side (such
   as `front=` on a box) wins over it. A group a primitive does not have is an error.
 - Normals are flat, and faces come in a fixed order. Every shape but the plane is
-  closed. Angles come from a series computed in the crate, not from the platform's
+  closed, unless a group is keyed with a fully transparent color: its faces are left
+  out. A face that a scale or a turn collapses to no area is left out too. Angles come from a series computed in the crate, not from the platform's
   `sin` and `cos`, so a model gives the same bytes on every platform.
 - `origin=x,y,z` is the pivot in units (default: the middle of the base of the box
-  around the shapes). Voxel models and models of primitives share one space of
+  around the shapes' corners, so that a cylinder of three segments is as wide as its
+  corners). Voxel models and models of primitives share one space of
   names.
 
 ### Composed models
@@ -233,16 +236,22 @@ voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
   each counter-clockwise seen from that axis's positive end, around its `at=`.
   Quarter turns are exact; other angles come from the crate's own series, the same
   bits everywhere.
-- `scale=s` or `scale=x,y,z` scales a part (more than 0, at most 1024) before it is
+- `scale=s` or `scale=x,y,z` scales a part (1/1024 to 1024) before it is
   turned. A negative scale is an error; `mirror x|y|z part=A as=B` adds a copy of the
   part `A`, written before it, reflected across the plane through the model's origin,
   with its faces still facing out.
 - The default origin is the middle of the base of the box around the parts, mirrored
-  copies aside.
+  copies aside. A used model counts as the box around its own box, turned and
+  scaled: exact for quarter turns, and larger than the geometry for other angles.
+- Parts keep the order of their lines, mirrored copies included, so that
+  translucent parts blend in the order they are written.
 - A model's mesh (`Document::mesh`, `Export::meshes`) merges the meshes of the
   models it uses where its parts put them, its own shapes' opaque triangles first. In
   a glb, each part that uses a model is instead a child node with its own `matrix`
   that refers to that model's mesh, written once however many parts use it.
+  `Document::glb` holds the limits to the meshes it writes, so a glb may fit where
+  the merged mesh does not. A merged mesh whose nested scales leave `f32` is
+  `LimitExceeded`.
 - A model that uses itself, directly or not, is a `Cycle` error; nesting is bounded
   by `max_nesting`, and one glb has at most 65536 nodes.
 
@@ -284,7 +293,7 @@ For every model:
   keep facing out.
 - `rotate_x(D)`, `rotate_y(D)`, `rotate_z(D)` turn it about its origin by 90, 180 or
   270 degrees, counter-clockwise seen from the axis's positive end, as `rotate=` does.
-- `scale(n)` multiplies its unit by `n` (more than 0, at most 1024), so the models it
+- `scale(n)` multiplies its unit by `n` (1/1024 to 1024), so the models it
   uses grow with it; the unit stays within 1/65536 to 1024 meters.
 - `offset(x,y,z)` moves it by that many units from its origin.
 - `recolor(PALETTE)` gives it another palette, which must have every key it uses.
@@ -303,7 +312,10 @@ change its own shapes, not the models it uses. For voxel models only:
 `pad`, `crop` and `outline` keep the voxels where they are: the origin moves with
 the box. A derivation that reaches back to itself, through other derivations or
 `use=`, is a `Cycle` error; chains are bounded by `max_nesting`, and derived voxels
-count toward `max_voxels`.
+count toward `max_voxels`. A voxel source is read, not copied, until a modifier
+changes it in place; every model made on the way, that copy included, must fit in
+what is left of `max_voxels`, and a model refused takes nothing from it. Every
+modifier keeps the origin within 65536 units.
 
 ### Grids: extrude and lathe
 
