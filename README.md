@@ -21,12 +21,13 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence and a barrel, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage and a frosty chest, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): six props for a small forest game
-sharing one palette, as `meshbox render` draws them. Three are voxels; the well is
-made of primitives; the fence is a grid stood up and the barrel a grid turned on a
-lathe.
+The [showcase](examples/showcase.meshbox): eight props for a small forest game, as
+`meshbox render` draws them. Three are voxels; the well and the cottage are made of
+primitives, the cottage's second window a mirrored copy of its first; the fence is a
+grid stood up and the barrel a grid turned on a lathe; the frosty chest is the chest
+recolored into a palette derived from the first.
 
 ## Capabilities
 
@@ -250,8 +251,10 @@ voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
 - The default origin is the middle of the base of the box around the parts, mirrored
   copies aside. A used model counts as the box around its own box, turned and
   scaled: exact for quarter turns, and larger than the geometry for other angles.
-- Parts keep the order of their lines, mirrored copies included, so that
-  translucent parts blend in the order they are written.
+- Parts keep the order of their lines, mirrored copies included: a model's own
+  primitives in their order, then the models it uses in theirs. Translucent
+  triangles blend in that order, so a translucent primitive written after a
+  translucent used model is still drawn before it.
 - A model's mesh (`Document::mesh`, `Export::meshes`) merges the meshes of the
   models it uses where its parts put them, its own shapes' opaque triangles first. In
   a glb, each part that uses a model is instead a child node with its own `matrix`
@@ -321,7 +324,8 @@ the box. A derivation that reaches back to itself, through other derivations or
 `use=`, is a `Cycle` error; chains are bounded by `max_nesting`, and derived voxels
 count toward `max_voxels`. A voxel source is read, not copied, until a modifier
 changes it in place; every model made on the way, that copy included, must fit in
-what is left of `max_voxels`, and a model refused takes nothing from it. Every
+what is left of `max_voxels`, with the model it is made from when that one was made
+on the way too; a model refused takes nothing from it. Every
 modifier keeps the origin within 65536 units.
 
 ### Grids: extrude and lathe
@@ -366,7 +370,12 @@ as its source `grid:NAME:STEP`, and may go on with modifiers:
   becomes a ring of `N` sides (3 to 64), one unit high, whose radius reaches the
   outer edge of the row's outermost cell, in that cell's key. Rings of the same
   radius and key in a row make one cylinder. The result is a model of primitives,
-  closed, with its origin at the axis's foot and its unit 1/16.
+  closed but where rings of two radii meet (below): where two rings touch, a cap the other ring covers is left out, so rings
+  of one radius join without a seam and translucent rings show no inner disk; rings
+  of two radii meet on the wider one's whole cap, so a translucent wider ring shows
+  the disk under the narrower one, whose wall ends on that cap. A recolor that makes
+  a ring's key fully transparent leaves the ring it touched open there. Its origin is the
+  foot of the axis, whatever the segments, and its unit 1/16.
 
 Fully transparent keys are empty. Grids have names of their own, apart from
 models.
@@ -496,7 +505,9 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
 `Document::parse` returns the first error; `meshbox::check` returns the errors it
 finds, up to 1000, ordered by position. It reports what it can rather than every
 fault: a line may stop being read at its first fault, and an error that follows from
-another may also be reported. Each `Error` has a stable `code`, a `message`, a
+another may also be reported. A model built on a model that failed, through `use=` or a derivation, is
+not checked further: its own errors show once the first model is fixed. A model left
+unmade because the voxel budget ran out after an earlier error counts as failed. Each `Error` has a stable `code`, a `message`, a
 1-based `position` when it concerns a place (line, and column counted in characters)
 and, for an error in an imported file, that file's name. The codes and their JSON names:
 
@@ -527,7 +538,7 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 | `max_palette_colors` | 256 | Keys in one palette |
 | `max_voxel_side` | 256 | Width, depth or height of one voxel model |
 | `max_voxels` | 16777216 | Voxels of all models together |
-| `max_triangles` | 1048576 | Triangles in one model's mesh |
+| `max_triangles` | 1048576 | Triangles in one model's mesh; a preview counts a used model's triangles before they are moved, so those a part's scale would collapse count too |
 | `max_vertices` | 4194304 | Vertices of all meshes together |
 | `max_image_side` | 8192 | Side of any image created |
 | `max_image_pixels` | 16777216 | Pixels of any image created |

@@ -331,8 +331,8 @@ fn wide_nesting_is_bounded_without_repeated_work() {
 
 #[test]
 fn review_of_46_scales_limits_and_order() {
-    // Scales nested past what `f32` holds are refused, by the mesh and the preview,
-    // without a panic.
+    // Scales nested past what `f32` holds are refused: as soon as a model's box leaves
+    // it, and otherwise by the mesh; the preview never panics.
     let mut text =
         format!("{PALETTE}model m0 palette=p unit=1\n  box size=2x2x2 at=-1,0,-1 key=w\n");
     for i in 1..14 {
@@ -341,8 +341,26 @@ fn review_of_46_scales_limits_and_order() {
             i - 1
         ));
     }
-    let d = Document::parse(&text).unwrap();
-    assert_eq!(d.mesh("m13").unwrap_err().code, ErrorCode::LimitExceeded);
+    assert_eq!(
+        Document::parse(&text).unwrap_err().code,
+        ErrorCode::LimitExceeded
+    );
+    let mut fewer = format!(
+        "{PALETTE}model m0 palette=p unit=1
+  box size=2x2x2 at=-1,0,-1 key=w
+"
+    );
+    for i in 1..12 {
+        fewer.push_str(&format!(
+            "model m{i} palette=p unit=1
+  use=m{} scale=1024
+",
+            i - 1
+        ));
+    }
+    let d = Document::parse(&fewer).unwrap();
+    assert!(d.shape_model("m11").is_some());
+    let _ = d.mesh("m11");
     let _ = d.preview(&PreviewOptions::default());
     // A glb holds a model's own meshes: it fits where the merged mesh does not.
     let mut text = format!(

@@ -248,7 +248,8 @@ impl<'a> Parser<'a, '_> {
             })
             .transpose();
         let smooth = header.option("normals").map(normals).transpose();
-        let creased = header.option("crease").map(crease).transpose();
+        let crease_token = header.option("crease");
+        let creased = crease_token.map(crease).transpose();
         let rest = header.finish(
             "model",
             "`palette=`, `origin=`, `unit=`, `normals=` or `crease=`",
@@ -298,6 +299,18 @@ impl<'a> Parser<'a, '_> {
                     parts.push(p);
                 }
                 Err(e) => self.errors.push(e),
+            }
+        }
+        // A model's crease shapes smooth normals only: some primitive must have them.
+        if let Some(t) = crease_token {
+            let any_smooth = parts.iter().any(
+                |p| matches!(&p.what, What::Shape { shape, .. } if shape.smooth.unwrap_or(smooth)),
+            );
+            if !any_smooth {
+                self.errors.push(t.error(
+                    ErrorCode::InvalidArgument,
+                    "`crease=` applies to smooth normals: add `normals=smooth`",
+                ));
             }
         }
         self.shape_models.push(ShapeModelDef {
@@ -927,13 +940,24 @@ impl<'a> Parser<'a, '_> {
             }
             built[n] = match order[n] {
                 Def::Voxels(i) => voxel_models[i].take().map_or(Built::Failed, Built::Voxels),
-                Def::Shapes(d) => Built::Shapes(self.build_shape_model(
-                    d,
-                    &edges[n],
-                    palette_of[n],
-                    palettes,
-                    &built,
-                )),
+                Def::Shapes(d) => {
+                    let m = self.build_shape_model(d, &edges[n], palette_of[n], palettes, &built);
+                    // Scales nested deep enough leave `f32`: such a model is refused here,
+                    // before its box, its origin or its glb matrices are used.
+                    if fits_f32(&m) {
+                        Built::Shapes(m)
+                    } else {
+                        let name = self.shape_models[d].name;
+                        self.errors.push(name.error(
+                            ErrorCode::LimitExceeded,
+                            format!(
+                                "Model `{}` is too large: the models it uses are scaled past what `f32` holds",
+                                name.text
+                            ),
+                        ));
+                        Built::Failed
+                    }
+                }
                 Def::Derived(d) => {
                     let def = &self.derived[d];
                     let made = match def.grid {
@@ -945,12 +969,23 @@ impl<'a> Parser<'a, '_> {
                     };
                     let applied = made.and_then(|made| {
                         let source = match def.grid {
-                            Some(_) => &made,
-                            None => &built[edges[n][0].0],
+                            Some(_) => std::borrow::Cow::Owned(made),
+                            None => std::borrow::Cow::Borrowed(&built[edges[n][0].0]),
                         };
                         derive::apply(def, source, &mut ctx)
                     });
                     match applied {
+                        Ok(Built::Shapes(m)) if !fits_f32(&m) => {
+                            ctx.parts = ctx.parts.saturating_sub(m.shapes.len() + m.uses.len());
+                            self.errors.push(def.name.error(
+                                ErrorCode::LimitExceeded,
+                                format!(
+                                    "Model `{}` is too large: its parts leave what `f32` holds",
+                                    def.name.text
+                                ),
+                            ));
+                            Built::Failed
+                        }
                         Ok(b) => b,
                         Err(e) => {
                             self.errors.push(e);
@@ -1186,4 +1221,20 @@ fn in_order<T>(items: Vec<T>, lines: &[usize]) -> Vec<T> {
     let mut paired: Vec<(usize, T)> = lines.iter().copied().zip(items).collect();
     paired.sort_by_key(|(line, _)| *line);
     paired.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Whether a model of primitives stays within `f32` in units and in meters: its box,
+/// its origin, its box measured from the origin in meters, and each used model's
+/// place in meters, which its glb matrix holds.
+fn fits_f32(m: &ShapeModel) -> bool {
+    let finite = |v: [f32; 3]| v.iter().all(|c| c.is_finite());
+    let meters = |p: [f32; 3]| [0, 1, 2].map(|i| (p[i] - m.origin[i]) * m.unit);
+    finite(m.bounds.0)
+        && finite(m.bounds.1)
+        && finite(m.origin)
+        && finite(meters(m.bounds.0))
+        && finite(meters(m.bounds.1))
+        && m.uses
+            .iter()
+            .all(|u| finite(meters(u.at)) && u.transform.linear.iter().all(|r| finite(*r)))
 }

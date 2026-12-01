@@ -313,12 +313,14 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         })
         .collect();
     let expected: Vec<(String, u64)> = vec![
-        ("mushroom".to_owned(), 4617689817319154347),
-        ("chest".to_owned(), 12330553668500654426),
-        ("fence_post".to_owned(), 11905619498487557074),
-        ("well".to_owned(), 17814713038400189093),
-        ("fence".to_owned(), 16135873024284658575),
-        ("barrel".to_owned(), 5860093711879086688),
+        ("mushroom".to_owned(), 5698367848868005171),
+        ("chest".to_owned(), 3103042484092918282),
+        ("fence_post".to_owned(), 904826944957163562),
+        ("well".to_owned(), 7556251594313454025),
+        ("fence".to_owned(), 3683608553255092159),
+        ("barrel".to_owned(), 1721752486838953768),
+        ("cottage".to_owned(), 14247702699787488990),
+        ("chest_frost".to_owned(), 2818994075312590682),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }
@@ -393,4 +395,246 @@ fn a_model_over_the_triangle_limit_stops_before_its_mesh_is_made() {
     };
     let e = d.mesh_with("m", &limits).unwrap_err();
     assert_eq!(e.code, meshbox::ErrorCode::LimitExceeded);
+}
+
+#[test]
+fn review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n  r #ff0000\n";
+    // A model may be named `grid` and derived from.
+    let d = Document::parse(&format!(
+        "{p}model grid palette=p\n  box size=1x1x1 key=w\nmodel copy = grid:flip_x\n"
+    ))
+    .unwrap();
+    assert!(d.shape_model("copy").is_some());
+    // Grids count toward the voxel budget; a refused model takes nothing from it.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let grid = format!("{p}grid g 3x1 palette=p\n  www\n");
+    assert_eq!(
+        meshbox::check_with(&grid, &limits)[0].code,
+        meshbox::ErrorCode::LimitExceeded
+    );
+    let text = format!(
+        "{p}voxels big 3x1x1 palette=p\n  level 0\n    www\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    // A tiny cylinder far out keeps both caps, though their first corners round onto
+    // a line.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let mesh = d.mesh("m").unwrap();
+    for up in [1.0, -1.0] {
+        assert!(mesh.normals.contains(&[0.0, up, 0.0]), "{up}");
+    }
+    // At the default crease, an 8-segment cylinder's 45-degree joins are all smooth.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth\n  cylinder radius=1 height=1 segments=8 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 2 + 8 * 2);
+    // A model's crease needs smooth normals on some primitive.
+    let bad = format!("{p}model m palette=p normals=flat crease=30\n  box size=1x1x1 key=w\n");
+    assert_eq!(
+        Document::parse(&bad).unwrap_err().code,
+        meshbox::ErrorCode::InvalidArgument
+    );
+    let good = format!("{p}model m palette=p crease=30\n  box size=1x1x1 key=w normals=smooth\n");
+    assert!(Document::parse(&good).is_ok());
+    // Node counts, without listing the nodes.
+    let d = Document::parse(&format!("{p}model leaf palette=p\n  box size=1x1x1 key=w\nmodel two palette=p\n  use=leaf\n  use=leaf at=2,0,0\n")).unwrap();
+    let export = d.export().unwrap();
+    assert_eq!(export.node_count("two"), 3);
+    assert_eq!(export.nodes("two").len(), 3);
+    assert_eq!(export.node_count("leaf"), 0);
+}
+
+#[test]
+fn second_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n  r #ff0000\n";
+    // A grid may take a modifier's name.
+    let d = Document::parse(&format!(
+        "{p}grid flip_x 1x1 palette=p\n  w\nmodel copy = grid:flip_x:extrude(1)\n"
+    ))
+    .unwrap();
+    assert_eq!(d.model("copy").unwrap().solid_count(), 1);
+    // A tiny cylinder far out writes no triangle without area.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let mesh = d.mesh("m").unwrap();
+    for t in mesh.indices.chunks(3) {
+        assert!(t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
+    }
+    // A model whose place in meters leaves `f32` is refused before its glb.
+    let mut text =
+        format!("{p}model m0 palette=p unit=1024 origin=0,0,0\n  box size=1x1x1 key=w\n");
+    for i in 1..13 {
+        let origin = if i < 12 { " origin=0,0,0" } else { "" };
+        text.push_str(&format!(
+            "model m{i} palette=p unit=1024{origin}\n  use=m{} scale=1024\n",
+            i - 1
+        ));
+    }
+    if let Ok(d) = Document::parse(&text) {
+        if let Ok(glb) = d.glb("m12") {
+            let json = String::from_utf8_lossy(&glb);
+            assert!(!json.contains("inf") && !json.contains("NaN"));
+        }
+    }
+    // A refused declaration takes nothing from the voxel budget.
+    let text = format!(
+        "{p}voxels big 256x256x256 palette=nothing\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check(&text);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::UnknownName);
+    // A zero crease smooths only equal normals.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,1 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
+}
+
+#[test]
+fn third_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // A model refused for an unknown key takes nothing from the voxel budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}voxels bad 2x1x1 palette=p\n  level 0\n    wz\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::UnknownName);
+    let text = format!(
+        "{p}grid bad 2x1 palette=p\n  wz\ngrid g 1x1 palette=p\n  w\nmodel m = grid:g:extrude(1)\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    // Tiny but whole triangles survive a deep chain of small scales.
+    let mut text = format!("{p}model m0 palette=p unit=1 origin=0,0,0\n  plane size=1x1 key=w\n");
+    for i in 1..9 {
+        text.push_str(&format!(
+            "model m{i} palette=p unit=1 origin=0,0,0\n  use=m{} scale=0.0009765625\n",
+            i - 1
+        ));
+    }
+    let d = Document::parse(&text).unwrap();
+    assert_eq!(d.mesh("m8").unwrap().stats().triangles, 2);
+    // A zero crease joins only equal normals, however close the others are.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,0.0009765625 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
+}
+
+#[test]
+fn fourth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // A model whose levels have errors takes nothing from the budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}voxels bad 2x1x1 palette=p\n  level 0\n    w\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::SizeMismatch);
+    // A long thin turned plane keeps both triangles.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 origin=0,0,0\n  plane size=32768x1 rotate=0,27,0 scale=1,1,0.0009765625 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().triangles, 2);
+    // Fan triangles without area do not count toward the preview's limit.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let written = d.mesh("m").unwrap().stats().triangles;
+    let limits = meshbox::Limits {
+        max_triangles: written,
+        ..meshbox::Limits::default()
+    };
+    assert!(
+        d.preview_with(&meshbox::PreviewOptions::default(), &limits)
+            .is_ok()
+    );
+}
+
+#[test]
+fn fifth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // The triangles written are those counted, so a mesh never passes its limit.
+    let d = Document::parse(&format!("{p}model m palette=p unit=0.1 origin=0,0,0\n  cylinder radius=0.0625 height=1 segments=16 at=65536,0,65536 key=w\n")).unwrap();
+    let written = d.mesh("m").unwrap().stats().triangles;
+    let limits = meshbox::Limits {
+        max_triangles: written,
+        ..meshbox::Limits::default()
+    };
+    assert_eq!(
+        d.mesh_with("m", &limits).unwrap().stats().triangles,
+        written
+    );
+    let limits = meshbox::Limits {
+        max_triangles: written - 1,
+        ..meshbox::Limits::default()
+    };
+    assert!(d.mesh_with("m", &limits).is_err());
+    // Once a document has an error, nothing more is charged to the voxel budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}nonsense\nvoxels big 2x1x1 palette=p\n  level 0\n    ww\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn sixth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\npalette q\n  r #ff0000\n";
+    // An unrelated error leaves the other diagnostics.
+    let text =
+        format!("{p}bogus\nvoxels v 1x1x1 palette=p\n  level 0\n    w\nvoxels c = v:recolor(q)\n");
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
+    // Every triangle written has area in meters, and the count matches the limit.
+    for unit in ["0.1", "1.1"] {
+        let d = Document::parse(&format!("{p}model m palette=p unit={unit} origin=0,0,0\n  cylinder radius=0.0625 height=1 segments=16 at=65536,0,65536 key=w\n")).unwrap();
+        let mesh = d.mesh("m").unwrap();
+        for t in mesh.indices.chunks(3) {
+            let c = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize].map(f64::from));
+            let a = [0, 1, 2].map(|i| c[1][i] - c[0][i]);
+            let b = [0, 1, 2].map(|i| c[2][i] - c[0][i]);
+            let cross = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            assert!(cross != [0.0; 3], "{unit}");
+        }
+        let limits = meshbox::Limits {
+            max_triangles: mesh.stats().triangles,
+            ..meshbox::Limits::default()
+        };
+        assert!(d.mesh_with("m", &limits).is_ok());
+    }
+}
+
+#[test]
+fn seventh_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\npalette q\n  r #ff0000\n";
+    // Past the budget, after an earlier error, a model is not made but still checked.
+    let text = format!(
+        "{p}bogus\nvoxels full 256x256x256 palette=p\nvoxels v 1x1x1 palette=p\n  level 0\n    z\n"
+    );
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
+    let text = format!("{p}bogus\nvoxels full 256x256x256 palette=p\ngrid g 1x1 palette=p\n  z\n");
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
 }

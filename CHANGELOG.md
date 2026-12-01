@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-01)
+
+Primitives, composition and derived models.
 
 - Low-poly primitives (#18): `model NAME palette=P [unit=U] [origin=x,y,z]` with one
   primitive per line: `box`, `wedge` (a ramp), `prism` (a gable roof), `cylinder` and
@@ -44,6 +46,32 @@
   glb `materials` and, for a composed model, its glb `nodes`, documented in
   `docs/meshbox-json.md` and checked against it by a test; `Export::nodes` and
   `GlbNode` give the same in Rust.
+- Review before the release: grids count toward `max_voxels`, and a model may still
+  be named `grid`; a refused voxel model takes nothing from the budget; a lathe
+  leaves out the caps its next ring covers, and its pivot is the axis's foot; an
+  extruded grid is not copied; a face whose first corners round onto a line keeps
+  its normal from all its edges, and a merged mesh drops triangles a scale collapses;
+  a model whose box leaves `f32` is `LimitExceeded`; previews count a composed
+  model's triangles before keeping any; merged meshes are reserved fallibly; joins at
+  the crease are smooth within rounding, and a model's `crease=` needs smooth normals
+  somewhere; `meshbox.json` lists at most 262144 nodes, `Export::node_count` counts
+  them; the package ships `docs/*.md`.
+  A second pass: a grid may take a modifier's name; fan and merged triangles
+  without area are left out; a model whose place in meters leaves `f32` is refused;
+  voxel models and grids count toward the budget only once made; a model made on
+  the way counts while the next is made from it; a zero crease smooths only equal
+  normals; the lathe's joins of two radii are documented.
+  A third: models and grids refused for their keys take nothing from the budget;
+  triangles without area are found without underflow, in meshes and previews;
+  a zero crease joins only equal normals; a derivation refused for its size gives
+  back its parts.
+  A fourth: models and grids whose levels or rows have errors are never made, so
+  they take nothing from the budget; collapse tests run in `f64`; only fan
+  triangles with area count toward the triangle limit.
+  A fifth: a primitive writes exactly the fan triangles it counts, those with area in
+  meters, in its mesh and its preview; past the voxel budget, a document that
+  already has an error is not told so again, and the model, not made, still has its
+  keys checked.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins

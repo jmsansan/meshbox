@@ -1,6 +1,6 @@
 [package]
 name = "meshbox"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Jose Sanchez <jose.sansan@proton.me>"]
@@ -11,7 +11,7 @@ documentation = "https://docs.rs/meshbox"
 readme = "README.md"
 keywords = ["3d", "voxel", "gltf", "gamedev", "mesh"]
 categories = ["game-development", "graphics", "rendering::data-formats", "command-line-utilities"]
-include = ["/Cargo.toml", "/Cargo.lock", "/src/**", "/tests/**", "/examples/*.rs", "/examples/*.meshbox", "/docs/*.png", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+include = ["/Cargo.toml", "/Cargo.lock", "/src/**", "/tests/**", "/examples/*.rs", "/examples/*.meshbox", "/docs/*.png", "/docs/*.md", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [dependencies]
 

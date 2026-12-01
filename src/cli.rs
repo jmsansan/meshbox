@@ -8,6 +8,9 @@ use std::process::ExitCode;
 
 use meshbox::{Document, Error, ErrorCode, Limits, PreviewOptions, png};
 
+/// The most glb nodes `meshbox.json` lists, all models together.
+const MAX_MANIFEST_NODES: usize = 1 << 18;
+
 pub const USAGE: &str = "\
 meshbox: low-poly and voxel 3D as plain text
 
@@ -532,6 +535,17 @@ fn render(
     files.push(("palette.png".to_owned(), palette));
     files.push(("preview.png".to_owned(), png::encode(&preview)));
     drop(preview);
+    // The manifest lists every glb's nodes: bounded in all, so that many models that
+    // each use a large tree cannot make it huge.
+    let nodes: usize = names.iter().map(|n| export.node_count(n)).sum();
+    if nodes > MAX_MANIFEST_NODES {
+        return Err(invalid(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "The models' glb files have {nodes} nodes in all, more than meshbox.json lists ({MAX_MANIFEST_NODES})"
+            ),
+        )));
+    }
     let models_json: Vec<String> = export
         .meshes()
         .filter(|(n, _)| names.contains(n))

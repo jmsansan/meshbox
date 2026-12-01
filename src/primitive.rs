@@ -123,6 +123,10 @@ impl Kind {
     }
 }
 
+/// A group key that makes no faces: the group is left out, as a lathe's cap that the
+/// next ring covers.
+pub(crate) const NO_FACES: u16 = u16::MAX;
+
 /// A primitive placed in a model: its kind, its place, and its key for each group as
 /// an index into the model's keys.
 #[derive(Clone, Debug, PartialEq)]
@@ -510,6 +514,33 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Whether a triangle of `model`, in its units, has no area once in meters, where its
+/// mesh holds it.
+fn collapsed_in_meters(model: &ShapeModel, p: [[f32; 3]; 3]) -> bool {
+    collapsed(p.map(|c| position(c, model.origin, model.unit)))
+}
+
+/// Whether a triangle has no area in `f32`: its two edges' cross product is zero.
+pub(crate) fn collapsed(p: [[f32; 3]; 3]) -> bool {
+    // In `f64`, far finer than the `f32` corners, so that tiny edges do not underflow
+    // and no rounding of their directions makes two edges parallel.
+    let edge = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]));
+    let (a, b) = (edge(p[0], p[1]), edge(p[0], p[2]));
+    a[1] * b[2] == a[2] * b[1] && a[2] * b[0] == a[0] * b[2] && a[0] * b[1] == a[1] * b[0]
+}
+
+/// The unnormalized normal of a polygon from every edge (Newell's method).
+fn newell(corners: &[[f32; 3]]) -> [f32; 3] {
+    let mut n = [0.0f32; 3];
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    n
+}
+
 /// The unnormalized normal of a flat convex polygon, from its first three corners.
 fn cross_of(corners: &[[f32; 3]]) -> [f32; 3] {
     cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))
@@ -644,6 +675,10 @@ enum Over {
 /// normalized sum, in face order, of the normals of the faces of the same key that
 /// share the corner's position and meet the corner's face at less than `crease`
 /// degrees, the face itself included.
+/// How far below the crease's cosine a dot product of two unit normals still counts
+/// as under the crease: a few thousandths of a degree near 45.
+const CREASE_TOLERANCE: f32 = 1e-5;
+
 /// A face before smoothing: its corners, its normal and its key.
 type Flat = (Vec<[f32; 3]>, [f32; 3], u16);
 
@@ -670,7 +705,16 @@ fn smoothed(faces: &[Flat], crease: u32) -> Vec<Vec<[f32; 3]>> {
                     for &j in &around[&(bits(c), *key)] {
                         let m = faces[j].1;
                         let dot = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
-                        if j == i || dot > cos {
+                        // Within rounding of the crease is under it, so that a
+                        // cylinder of 8 segments, 45 degrees a join, is smooth all
+                        // around at the default crease.
+                        // A zero crease joins only equal normals, bit for bit.
+                        let under = if crease == 0 {
+                            m == *n
+                        } else {
+                            dot >= cos - CREASE_TOLERANCE
+                        };
+                        if j == i || under {
                             sum = [sum[0] + m[0], sum[1] + m[1], sum[2] + m[2]];
                         }
                     }
@@ -695,7 +739,7 @@ fn polygons(
         palette
             .keys
             .iter()
-            .find(|(k, _)| *k == model.keys[key as usize])
+            .find(|(k, _)| Some(k) == model.keys.get(key as usize))
             .map(|&(_, c)| c)
     };
     let mut opaque = Vec::new();
@@ -720,11 +764,21 @@ fn polygons(
             if c.a == 0 {
                 continue;
             }
-            let cross = cross_of(&f.corners);
+            // The first three corners can fall on a line, rounded, while the rest of the
+            // face encloses area: then the sum over every edge (Newell's) decides.
+            let mut cross = cross_of(&f.corners);
             if cross == [0.0; 3] {
-                continue;
+                cross = newell(&f.corners);
+                if cross == [0.0; 3] {
+                    continue;
+                }
             }
-            triangles += f.corners.len() as u64 - 2;
+            // Only the fan triangles with area in meters count, as only they are written.
+            triangles += (1..f.corners.len() - 1)
+                .filter(|&i| {
+                    !collapsed_in_meters(model, [f.corners[0], f.corners[i], f.corners[i + 1]])
+                })
+                .count() as u64;
             vertices += f.corners.len() as u64;
             if triangles > max_triangles {
                 return Err(Over::Triangles);
@@ -781,6 +835,9 @@ pub(crate) fn triangles(
                 normal,
                 key,
             };
+            if collapsed_in_meters(model, t.corners) {
+                continue;
+            }
             if translucent {
                 clear.push(t);
             } else {
@@ -854,8 +911,13 @@ pub(crate) fn mesh(
             mesh.uvs.push(uvs[*key as usize]);
         }
         for i in 1..corners.len() as u32 - 1 {
-            mesh.indices
-                .extend_from_slice(&[base, base + i, base + i + 1]);
+            let t = [base, base + i, base + i + 1];
+            // A fan triangle whose corners round onto a line in meters has no area: left
+            // out, as `polygons` counts it, so that the count holds.
+            if collapsed(t.map(|v| mesh.positions[v as usize])) {
+                continue;
+            }
+            mesh.indices.extend_from_slice(&t);
         }
     }
     mesh.translucent_start = translucent_start.unwrap_or(mesh.indices.len());

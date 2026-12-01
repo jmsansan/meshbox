@@ -307,7 +307,9 @@ pub fn check_with_loader(
 pub struct GlbNode {
     /// The part's name; for the first node, the model's.
     pub name: String,
-    /// The model whose own mesh the node draws.
+    /// The model the node stands for. The node draws that model's own mesh, without
+    /// the models it uses, which are child nodes; when that mesh has no triangles,
+    /// as for a model of uses only, the node has no mesh in the glb.
     pub model: String,
     /// Where the node sits in its parent, a column-major 4×4 matrix in meters;
     /// `None` for the first node.
@@ -363,6 +365,15 @@ impl Export {
             let bytes = self.write(model)?;
             Ok((format!("model-{}.glb", model.0), bytes))
         })
+    }
+
+    /// How many nodes [`Export::nodes`] lists for the model named `name`, counted
+    /// without listing them: 0 for a model that uses no other, or a name not exported.
+    pub fn node_count(&self, name: &str) -> usize {
+        self.models
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(0, |(_, e)| self.graph.node_count(*e))
     }
 
     /// The nodes of the glb of the model named `name`, its own node first, each with

@@ -35,6 +35,6 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | The part's name; for the first node, the model's. |
-| `model` | string | The model whose own mesh the node draws. |
+| `model` | string | The model the node stands for. The node draws that model's own mesh, without the models it uses (they are its children); a model with no triangles of its own, as one made of uses only, gives a node without a mesh. |
 | `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node. |
 | `children` | array of integers | The indices of its children in `nodes`. |

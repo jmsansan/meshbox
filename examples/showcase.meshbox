@@ -207,3 +207,22 @@ grid barrel_profile 6x9 palette=props
   wwww..
 
 model barrel = grid:barrel_profile:lathe(12)
+
+; A cottage made of primitives: walls, a gable roof, a door, two windows (one a
+; mirrored copy of the other) and a chimney.
+model cottage palette=props
+  part walls   box size=16x12x10 at=-8,0,-6 key=s top=k
+  part roof    prism size=18x14x6 at=-9,10,-7 key=r sides=k
+  part door    box size=4x1x7 at=-2,0,6 key=w top=k
+  part window  box size=3x1x3 at=-6.5,4,6 key=M
+  mirror x part=window as=window_right
+  part chimney box size=2x2x5 at=3,12,-3 key=m top=k
+
+; The chest again, in a frosty palette: the same keys, other colors.
+palette props_frost from=props
+  k #2a3a4f
+  w #4f6f8f
+  W #7fa3c4
+  g #d8e4ee
+
+model chest_frost = chest:recolor(props_frost)
