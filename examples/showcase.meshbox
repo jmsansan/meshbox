@@ -1,4 +1,4 @@
-; The meshbox showcase: three props for a small forest game, sharing one palette.
+; The meshbox showcase: props for a small forest game, sharing one palette.
 ; One voxel is 1/16 m, as in Diamon's sprites; each model's pivot is at its feet.
 
 palette props
@@ -180,3 +180,30 @@ model well palette=props
   cone radius=0.8 height=1.5 segments=8 at=0,16,0 key=g
   sphere radius=0.6 segments=8 rings=4 at=0,10,0 key=M
   wedge size=3x2x1 at=-1.5,0,4 key=W
+
+; A fence panel, drawn as a one-layer sprite and stood up one voxel deep.
+grid fence_panel 12x8 palette=props
+  .k........k.
+  kWk......kWk
+  wwwwwwwwwwww
+  WWWWWWWWWWWW
+  kwk......kwk
+  wwwwwwwwwwww
+  WWWWWWWWWWWW
+  kwk......kwk
+
+model fence = grid:fence_panel:extrude(2)
+
+; A barrel: half its profile, from the axis out, turned in twelve segments.
+grid barrel_profile 6x9 palette=props
+  wwww..
+  wwwwm.
+  wwwwwW
+  wwwwwm
+  wwwwwW
+  wwwwwm
+  wwwwwW
+  wwwwm.
+  wwww..
+
+model barrel = grid:barrel_profile:lathe(12)

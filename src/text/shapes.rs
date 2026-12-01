@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::derive::{self, Built, Context, Modifier};
+use super::grid::{self, Grid};
 use super::lex::{Node, Token};
 use super::{
     Def, Header, MAX_ORIGIN, MAX_UNIT, MIN_UNIT, Parsed, Parser, check_name, decimal, duplicate,
@@ -638,6 +639,7 @@ impl<'a> Parser<'a, '_> {
         written: &HashSet<&str>,
         repeated: &HashSet<Def>,
         mut voxel_models: Vec<Option<VoxelModel>>,
+        grids: &HashMap<&str, Option<Grid>>,
     ) -> (Vec<VoxelModel>, Vec<ShapeModel>, Vec<Entry>) {
         // Every definition is a node, numbered in definition order.
         let order = self.order.clone();
@@ -663,9 +665,21 @@ impl<'a> Parser<'a, '_> {
                 Def::Derived(i) => {
                     let def = &self.derived[i];
                     let mut good = true;
-                    match by_name.get(def.source.text) {
-                        Some(&j) => edges[n].push((j, def.source, false)),
-                        None => {
+                    match (def.grid.is_some(), by_name.get(def.source.text)) {
+                        (true, _) => match grids.get(def.source.text) {
+                            Some(Some(_)) => {}
+                            // A grid with errors has them reported already.
+                            Some(None) => good = false,
+                            None => {
+                                self.errors.push(def.source.error(
+                                    ErrorCode::UnknownName,
+                                    format!("Unknown grid `{}`", def.source.text),
+                                ));
+                                good = false;
+                            }
+                        },
+                        (false, Some(&j)) => edges[n].push((j, def.source, false)),
+                        (false, None) => {
                             self.errors.push(def.source.error(
                                 ErrorCode::UnknownName,
                                 format!("Unknown model `{}`", def.source.text),
@@ -851,8 +865,15 @@ impl<'a> Parser<'a, '_> {
                     &built,
                 )),
                 Def::Derived(d) => {
-                    let source = built[edges[n][0].0].clone();
-                    match derive::apply(&self.derived[d], source, &mut ctx) {
+                    let def = &self.derived[d];
+                    let source = match def.grid {
+                        Some((token, how)) => match grids.get(def.source.text) {
+                            Some(Some(g)) => grid::make(g, how, def.name.text, token, &ctx),
+                            _ => Ok(Built::Failed),
+                        },
+                        None => Ok(built[edges[n][0].0].clone()),
+                    };
+                    match source.and_then(|s| derive::apply(def, s, &mut ctx)) {
                         Ok(b) => b,
                         Err(e) => {
                             self.errors.push(e);

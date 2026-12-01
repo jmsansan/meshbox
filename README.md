@@ -21,11 +21,12 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest, a fence post and a well, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence and a barrel, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): four props for a small forest game
+The [showcase](examples/showcase.meshbox): six props for a small forest game
 sharing one palette, as `meshbox render` draws them. Three are voxels; the well is
-made of primitives.
+made of primitives; the fence is a grid stood up and the barrel a grid turned on a
+lathe.
 
 ## Capabilities
 
@@ -42,6 +43,7 @@ made of primitives.
 | Low-poly primitives with per-face keys | Available |
 | Composed models: parts, turns, mirrors and reuse | Available |
 | Derived models and modifiers | Available |
+| Solids from 2D grids: extrude and lathe | Available |
 | Heightmap terrain | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
@@ -302,6 +304,53 @@ change its own shapes, not the models it uses. For voxel models only:
 the box. A derivation that reaches back to itself, through other derivations or
 `use=`, is a `Cycle` error; chains are bounded by `max_nesting`, and derived voxels
 count toward `max_voxels`.
+
+### Grids: extrude and lathe
+
+```meshbox
+palette wood
+  .  transparent
+  k  #3b2417
+  w  #6b4423
+  m  #8f97a3
+
+grid fence_panel 8x6 palette=wood
+  k......k
+  kkkkkkkk
+  k......k
+  kkkkkkkk
+  k......k
+  k......k
+
+grid barrel_profile 4x5 palette=wood
+  www.
+  wwwm
+  wwww
+  wwwm
+  www.
+
+model fence  = grid:fence_panel:extrude(2)
+model barrel = grid:barrel_profile:lathe(12)
+```
+
+`grid NAME WxH [palette=P]` is a 2D grid of keys, written as a one-layer spritebox
+sprite: `H` rows of `W` keys, `.` for empty, so a sprite copied from a `.spritebox`
+file needs only its directive renamed. `palette=` may be left out when the document
+has exactly one palette. A grid is not a model; a derivation makes one from it,
+as its source `grid:NAME:STEP`, and may go on with modifiers:
+
+- `extrude(D)` stands the grid up as a voxel model `D` voxels deep (1 to the side
+  limit): its rows run down from the top level, its columns along X, and it faces
+  +Z. Voxel modifiers apply to it; its origin is the middle of its base and its unit
+  1/16.
+- `lathe(N)` takes the grid as a profile, its left column the axis: each row
+  becomes a ring of `N` sides (3 to 64), one unit high, whose radius reaches the
+  outer edge of the row's outermost cell, in that cell's key. Rings of the same
+  radius and key in a row make one cylinder. The result is a model of primitives,
+  closed, with its origin at the axis's foot and its unit 1/16.
+
+Fully transparent keys are empty. Grids have names of their own, apart from
+models.
 
 ### Imports
 

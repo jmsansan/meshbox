@@ -1,6 +1,8 @@
 //! Derived models (#20): `model NAME = SOURCE:modifier:modifier`, and the same with
-//! `voxels`, a model made from another by modifiers applied from left to right.
+//! `voxels`, a model made from another by modifiers applied from left to right. The
+//! source may be `grid:NAME:extrude(D)` or `grid:NAME:lathe(N)` (#21).
 
+use super::grid::{Make, make_step};
 use super::lex::{Node, Token};
 use super::shapes::MAX_SCALE;
 use super::{
@@ -30,6 +32,9 @@ pub(crate) struct DerivedDef<'a> {
     /// Written with `voxels`: the source must be a voxel model.
     pub voxels: bool,
     pub source: Token<'a>,
+    /// For a source `grid:NAME:step`, the step and its token; `source` is then the
+    /// grid's name.
+    pub grid: Option<(Token<'a>, Make)>,
     /// Each modifier with the token of its whole text.
     pub modifiers: Vec<(Token<'a>, Modifier<'a>)>,
 }
@@ -202,6 +207,10 @@ fn modifier(token: Token) -> Parsed<Modifier> {
             }
             Ok(Modifier::Swap((ka, *a), (kb, *b)))
         }
+        "extrude" | "lathe" => Err(token.error(
+            ErrorCode::Syntax,
+            format!("`{name}` makes a model from a grid: write `grid:NAME:{name}(N)` first"),
+        )),
         "hollow" => none(Modifier::Hollow),
         "crop" => none(Modifier::Crop),
         "pad" => {
@@ -257,6 +266,27 @@ impl<'a> Parser<'a, '_> {
             pos: chain.pos,
         };
         check_name(source)?;
+        let (source, grid) = if source.text == "grid" {
+            let piece =
+                |p: Option<(usize, &'a str)>, what: &str| match p {
+                    Some((offset, text)) if !text.is_empty() => Ok(Token {
+                        text,
+                        pos: chain.at(offset),
+                    }),
+                    _ => Err(chain
+                        .end_error(format!("Expected {what}, such as `grid:panel:extrude(2)`"))),
+                };
+            let name = piece(parts.next(), "the grid's name after `grid:`")?;
+            check_name(name)?;
+            let step = piece(
+                parts.next(),
+                "`extrude(DEPTH)` or `lathe(SEGMENTS)` after the grid",
+            )?;
+            let made = make_step(step, self.limits.max_voxel_side.min(MAX_EXACT_SIDE))?;
+            (name, Some((step, made)))
+        } else {
+            (source, None)
+        };
         let mut modifiers = Vec::new();
         for (offset, text) in parts {
             let token = Token {
@@ -281,6 +311,7 @@ impl<'a> Parser<'a, '_> {
             name,
             voxels,
             source,
+            grid,
             modifiers,
         });
         self.order.push(Def::Derived(self.derived.len() - 1));
@@ -509,6 +540,25 @@ fn remade(
     ctx: &Context,
     cell: impl Fn([usize; 3]) -> u16,
 ) -> Result<VoxelModel, Error> {
+    let count = check_box(dims, token, ctx)?;
+    let mut cells = vec![0u16; count];
+    for y in 0..dims[1] {
+        for z in 0..dims[2] {
+            for x in 0..dims[0] {
+                cells[index(dims, [x, y, z])] = cell([x, y, z]);
+            }
+        }
+    }
+    Ok(VoxelModel {
+        size: [dims[0] as u32, dims[2] as u32, dims[1] as u32],
+        cells,
+        ..m.clone_empty()
+    })
+}
+
+/// The number of voxels of a box of sides `dims` along X, Y and Z, refused past the
+/// side and voxel limits, before memory for it is allocated.
+pub(super) fn check_box(dims: [usize; 3], token: Token, ctx: &Context) -> Result<usize, Error> {
     let side = ctx.limits.max_voxel_side.min(MAX_EXACT_SIDE) as usize;
     if dims.iter().any(|&s| s > side) {
         return Err(token.error(
@@ -529,19 +579,7 @@ fn remade(
             ),
         ));
     }
-    let mut cells = vec![0u16; count as usize];
-    for y in 0..dims[1] {
-        for z in 0..dims[2] {
-            for x in 0..dims[0] {
-                cells[index(dims, [x, y, z])] = cell([x, y, z]);
-            }
-        }
-    }
-    Ok(VoxelModel {
-        size: [dims[0] as u32, dims[2] as u32, dims[1] as u32],
-        cells,
-        ..m.clone_empty()
-    })
+    Ok(count as usize)
 }
 
 impl VoxelModel {
