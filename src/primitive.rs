@@ -86,6 +86,14 @@ impl Group {
 }
 
 impl Kind {
+    /// The groups its faces are made in: [`Kind::groups`], or `Top` for a plane.
+    pub(crate) fn face_groups(self) -> &'static [Group] {
+        match self {
+            Kind::Plane(_) => &[Group::Top],
+            _ => self.groups(),
+        }
+    }
+
     /// The groups this kind has. `sides=` sets those between the top and the bottom.
     pub(crate) fn groups(self) -> &'static [Group] {
         use Group::*;
@@ -502,14 +510,39 @@ fn cross_of(corners: &[[f32; 3]]) -> [f32; 3] {
     cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))
 }
 
-/// A unit vector along `v`, with `f32` operations that IEEE 754 rounds exactly.
+/// A unit vector along `v`, with `f32` operations that IEEE 754 rounds exactly. A
+/// vector too short or too long for its squared length to be a normal `f32` is first
+/// divided by its largest component, so that it keeps its direction; only the zero
+/// vector (or one that is not finite) falls back to +Y.
 pub(crate) fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if length > 0.0 {
-        v.map(|c| c / length)
+    let squared = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let v = if squared.is_normal() {
+        v
     } else {
-        [0.0, 1.0, 0.0]
+        let largest = v[0].abs().max(v[1].abs()).max(v[2].abs());
+        if !(largest > 0.0 && largest.is_finite()) {
+            return [0.0, 1.0, 0.0];
+        }
+        v.map(|c| c / largest)
+    };
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    v.map(|c| c / length)
+}
+
+/// The least and greatest offsets along X and along Z of a ring of `segments` points
+/// of radius `radius`, as [`circle`] makes them.
+fn ring_extent(radius: f32, segments: u32) -> ([f32; 2], [f32; 2]) {
+    let mut lo = [f32::INFINITY; 2];
+    let mut hi = [f32::NEG_INFINITY; 2];
+    for k in 0..segments {
+        let [c, s] = turn(k, segments);
+        let p = [radius * c, radius * s];
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
     }
+    (lo, hi)
 }
 
 /// The box around `shapes`, in units.
@@ -522,14 +555,44 @@ pub(crate) fn bounds(shapes: &[Shape]) -> ([f32; 3], [f32; 3]) {
             Kind::Box([w, d, h]) | Kind::Wedge([w, d, h]) | Kind::Prism([w, d, h]) => {
                 ([ax, ay, az], [ax + w, ay + h, az + d])
             }
-            Kind::Cylinder { radius, height, .. } | Kind::Cone { radius, height, .. } => (
-                [ax - radius, ay, az - radius],
-                [ax + radius, ay + height, az + radius],
-            ),
-            Kind::Sphere { radius, .. } => (
-                [ax - radius, ay - radius, az - radius],
-                [ax + radius, ay + radius, az + radius],
-            ),
+            // Round shapes: the box around their corners, not around the round
+            // shape they stand for, so that three segments make a box three units wide.
+            Kind::Cylinder {
+                radius,
+                height,
+                segments,
+            }
+            | Kind::Cone {
+                radius,
+                height,
+                segments,
+            } => {
+                let (lo, hi) = ring_extent(radius, segments);
+                (
+                    [ax + lo[0], ay, az + lo[1]],
+                    [ax + hi[0], ay + height, az + hi[1]],
+                )
+            }
+            Kind::Sphere {
+                radius,
+                segments,
+                rings,
+            } => {
+                let mut lo = [0.0f32; 2];
+                let mut hi = [0.0f32; 2];
+                for i in 1..rings {
+                    let [_, s] = turn(i, 2 * rings);
+                    let (l, h) = ring_extent(radius * s, segments);
+                    for j in 0..2 {
+                        lo[j] = lo[j].min(l[j]);
+                        hi[j] = hi[j].max(h[j]);
+                    }
+                }
+                (
+                    [ax + lo[0], ay - radius, az + lo[1]],
+                    [ax + hi[0], ay + radius, az + hi[1]],
+                )
+            }
             Kind::Plane([w, d]) => ([ax, ay, az], [ax + w, ay, az + d]),
         };
         let (lo, hi) = match &shape.place {
@@ -564,10 +627,22 @@ struct Polygon {
     translucent: bool,
 }
 
+/// Which limit [`polygons`] stopped at.
+enum Over {
+    Triangles,
+    Vertices,
+}
+
 /// The polygons of `model`, each as its corners, normal and key, opaque ones first,
-/// translucent after; faces of a fully transparent key are left out. Stops with
-/// `None` once more than `max` triangles would be made.
-fn polygons(model: &ShapeModel, palette: &Palette, max: u64) -> Option<Vec<Polygon>> {
+/// translucent after; faces of a fully transparent key, and faces collapsed to no
+/// area, are left out. Stops once more than `max_triangles` triangles or
+/// `max_vertices` vertices would be made, before the faces past it are kept.
+fn polygons(
+    model: &ShapeModel,
+    palette: &Palette,
+    max_triangles: u64,
+    max_vertices: u64,
+) -> std::result::Result<Vec<Polygon>, Over> {
     let color = |key: u16| {
         palette
             .keys
@@ -578,7 +653,17 @@ fn polygons(model: &ShapeModel, palette: &Palette, max: u64) -> Option<Vec<Polyg
     let mut opaque = Vec::new();
     let mut clear = Vec::new();
     let mut triangles = 0u64;
+    let mut vertices = 0u64;
     for shape in &model.shapes {
+        // A shape whose every group is fully transparent makes no face: its faces are
+        // not even made.
+        let groups = shape.kind.face_groups();
+        if groups.iter().all(|g| {
+            let index = Group::ALL.iter().position(|a| a == g).unwrap_or(0);
+            color(shape.keys[index]).is_none_or(|c| c.a == 0)
+        }) {
+            continue;
+        }
         for f in faces(shape) {
             let index = Group::ALL.iter().position(|g| *g == f.group).unwrap_or(0);
             let key = shape.keys[index];
@@ -586,11 +671,19 @@ fn polygons(model: &ShapeModel, palette: &Palette, max: u64) -> Option<Vec<Polyg
             if c.a == 0 {
                 continue;
             }
-            triangles += f.corners.len() as u64 - 2;
-            if triangles > max {
-                return None;
+            let cross = cross_of(&f.corners);
+            if cross == [0.0; 3] {
+                continue;
             }
-            let normal = normalize(cross_of(&f.corners));
+            triangles += f.corners.len() as u64 - 2;
+            vertices += f.corners.len() as u64;
+            if triangles > max_triangles {
+                return Err(Over::Triangles);
+            }
+            if vertices > max_vertices {
+                return Err(Over::Vertices);
+            }
+            let normal = normalize(cross);
             let entry = Polygon {
                 corners: f.corners,
                 normal,
@@ -605,7 +698,7 @@ fn polygons(model: &ShapeModel, palette: &Palette, max: u64) -> Option<Vec<Polyg
         }
     }
     opaque.extend(clear);
-    Some(opaque)
+    Ok(opaque)
 }
 
 /// The triangles of `model` in units, opaque first, for the preview.
@@ -621,7 +714,7 @@ pub(crate) fn triangles(
         normal,
         key,
         translucent,
-    } in polygons(model, palette, max)?
+    } in polygons(model, palette, max, u64::MAX).ok()?
     {
         for i in 1..corners.len() - 1 {
             let t = Triangle {
@@ -649,26 +742,30 @@ pub(crate) fn mesh(
     vertices: &mut u64,
 ) -> Result<Mesh> {
     let palette = &palettes[model.palette];
-    let Some(polygons) = polygons(model, palette, limits.max_triangles) else {
-        return Err(Error::new(
-            ErrorCode::LimitExceeded,
-            format!(
-                "Model `{}` meshes to more triangles than the limit of {}",
-                model.name, limits.max_triangles
-            ),
-        ));
+    let remaining = limits.max_vertices.saturating_sub(*vertices);
+    let polygons = match polygons(model, palette, limits.max_triangles, remaining) {
+        Ok(p) => p,
+        Err(Over::Triangles) => {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "Model `{}` meshes to more triangles than the limit of {}",
+                    model.name, limits.max_triangles
+                ),
+            ));
+        }
+        Err(Over::Vertices) => {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "With model `{}`, the meshes have more vertices than the limit of {}",
+                    model.name, limits.max_vertices
+                ),
+            ));
+        }
     };
     let count: u64 = polygons.iter().map(|p| p.corners.len() as u64).sum();
     *vertices += count;
-    if *vertices > limits.max_vertices {
-        return Err(Error::new(
-            ErrorCode::LimitExceeded,
-            format!(
-                "With model `{}`, the meshes have more vertices than the limit of {}",
-                model.name, limits.max_vertices
-            ),
-        ));
-    }
     let uvs: Vec<[f32; 2]> = model
         .keys
         .iter()

@@ -420,3 +420,41 @@ fn errors_name_the_modifier_and_cycles_are_found() {
     );
     assert_eq!(d.model("s").unwrap().voxel(0, 0, 0), Some('w'));
 }
+
+#[test]
+fn review_of_47_budgets_origins_and_positions() {
+    // A model refused leaves the voxel budget as it was, and a crop needs room only
+    // for what it makes.
+    let limits = meshbox::Limits {
+        max_voxels: 3,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{PALETTES}voxels a 2x1x1 palette=p\n  level 0\n    w.\nvoxels b = a:pad(1)\nvoxels c = a:crop\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, ErrorCode::LimitExceeded);
+    assert_eq!(errors[0].position.unwrap().line, 13);
+    // A turn that moves the origin past its bound is refused as an offset is.
+    let (code, _) = error(
+        "voxels v 1x1x1 palette=p origin=-65536,0,0\n  level 0\n    w\nvoxels f = v:flip_x\n",
+    );
+    assert_eq!(code, ErrorCode::InvalidArgument);
+    // A malformed number is reported where it is written.
+    let e = Document::parse(&format!(
+        "{PALETTES}{A}voxels b = a:flip_x:offset(1,bad,3)\n"
+    ))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Syntax);
+    let column = e.position.unwrap().column;
+    assert_eq!(column, "voxels b = a:flip_x:offset(1,".len() + 1);
+    // A model of primitives recolors into a palette of the keys its faces use.
+    let d = doc(
+        "palette only\n  b #123456\nmodel m palette=p\n  box size=1x1x1 key=z top=g bottom=g sides=g\nmodel n = m:recolor(q)\n",
+    );
+    assert_eq!(
+        d.palettes()[d.shape_model("n").unwrap().palette_index()].name(),
+        "q"
+    );
+}

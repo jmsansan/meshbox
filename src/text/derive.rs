@@ -4,11 +4,13 @@
 
 use super::grid::{Make, make_step};
 use super::lex::{Node, Token};
-use super::shapes::MAX_SCALE;
+use super::shapes::{MAX_SCALE, MIN_SCALE};
 use super::{
     Def, MAX_EXACT_SIDE, MAX_ORIGIN, MAX_UNIT, MIN_UNIT, Parsed, Parser, check_name, decimal,
     no_children, palette_key,
 };
+use std::borrow::Cow;
+
 use crate::palette::Palette;
 use crate::primitive::{Place, ShapeModel, mapped_box};
 use crate::transform::Transform;
@@ -161,15 +163,15 @@ fn modifier(token: Token) -> Parsed<Modifier> {
         "scale" => {
             let arg = one("scale(2)")?;
             match decimal(arg.text) {
-                Some(v) if v > 0.0 && v <= MAX_SCALE => Ok(Modifier::Scale(v)),
+                Some(v) if (MIN_SCALE..=MAX_SCALE).contains(&v) => Ok(Modifier::Scale(v)),
                 Some(_) => Err(arg.error(
                     ErrorCode::InvalidArgument,
-                    format!(
-                        "A scale is more than 0 and at most {MAX_SCALE}, not `{}`",
-                        arg.text
-                    ),
+                    format!("A scale is 1/1024 to {MAX_SCALE}, not `{}`", arg.text),
                 )),
-                None => Err(usage("scale(2)")),
+                None => Err(arg.error(
+                    ErrorCode::Syntax,
+                    format!("Expected a scale such as `scale(2)`, not `{}`", arg.text),
+                )),
             }
         }
         "offset" => {
@@ -178,7 +180,12 @@ fn modifier(token: Token) -> Parsed<Modifier> {
             };
             let mut out = [0.0; 3];
             for (slot, t) in out.iter_mut().zip([x, y, z]) {
-                let v = decimal(t.text).ok_or_else(|| usage("offset(1,0,0)"))?;
+                let v = decimal(t.text).ok_or_else(|| {
+                    t.error(
+                        ErrorCode::Syntax,
+                        format!("Expected a number such as `1` or `-0.5`, not `{}`", t.text),
+                    )
+                })?;
                 if v.abs() > MAX_ORIGIN {
                     return Err(t.error(
                         ErrorCode::InvalidArgument,
@@ -395,17 +402,28 @@ fn key_in(palette: &Palette, key: char, token: Token) -> Result<usize, Error> {
 }
 
 /// Applies `def`'s modifiers to `model`, the resolved source, from left to right.
-pub(super) fn apply(def: &DerivedDef, model: Built, ctx: &mut Context) -> Result<Built, Error> {
+/// A voxel source is read, not copied, until a modifier changes it in place, so
+/// that every model made on the way, the copy included, is held to the budget.
+pub(super) fn apply(def: &DerivedDef, model: &Built, ctx: &mut Context) -> Result<Built, Error> {
     match model {
         Built::Failed => Ok(Built::Failed),
-        Built::Voxels(mut m) => {
-            m.name = def.name.text.to_owned();
+        Built::Voxels(source) => {
+            let mut m = Cow::Borrowed(source);
             for (token, modifier) in &def.modifiers {
-                m = voxels(m, *token, modifier, ctx)?;
+                m = Cow::Owned(voxels(m, *token, modifier, ctx)?);
             }
-            let cells = m.cells.len() as u64;
-            ctx.voxels = ctx.voxels.saturating_add(cells);
-            if ctx.voxels > ctx.limits.max_voxels {
+            let mut m = match m {
+                Cow::Owned(v) => v,
+                mut borrowed => {
+                    writable(&mut borrowed, def.name, ctx)?;
+                    borrowed.into_owned()
+                }
+            };
+            m.name = def.name.text.to_owned();
+            // Counted only once the model is kept, so that a model refused leaves the
+            // budget as it was.
+            let total = ctx.voxels.saturating_add(m.cells.len() as u64);
+            if total > ctx.limits.max_voxels {
                 return Err(def.name.error(
                     ErrorCode::LimitExceeded,
                     format!(
@@ -414,9 +432,10 @@ pub(super) fn apply(def: &DerivedDef, model: Built, ctx: &mut Context) -> Result
                     ),
                 ));
             }
+            ctx.voxels = total;
             Ok(Built::Voxels(m))
         }
-        Built::Shapes(mut m) => {
+        Built::Shapes(source) => {
             if def.voxels {
                 return Err(def.source.error(
                     ErrorCode::InvalidArgument,
@@ -426,17 +445,22 @@ pub(super) fn apply(def: &DerivedDef, model: Built, ctx: &mut Context) -> Result
                     ),
                 ));
             }
-            ctx.parts = ctx.parts.saturating_add(m.shapes.len() + m.uses.len());
-            if ctx.parts > MAX_DERIVED_PARTS {
+            // Checked before the parts are copied, and counted once the model is kept.
+            let parts = ctx
+                .parts
+                .saturating_add(source.shapes.len() + source.uses.len());
+            if parts > MAX_DERIVED_PARTS {
                 return Err(def.name.error(
                     ErrorCode::LimitExceeded,
                     format!("Derived models copy more than {MAX_DERIVED_PARTS} parts in all"),
                 ));
             }
+            let mut m = source.clone();
             m.name = def.name.text.to_owned();
             for (token, modifier) in &def.modifiers {
                 shapes(&mut m, *token, modifier, ctx)?;
             }
+            ctx.parts = parts;
             Ok(Built::Shapes(m))
         }
     }
@@ -579,7 +603,19 @@ pub(super) fn check_box(dims: [usize; 3], token: Token, ctx: &Context) -> Result
             ),
         ));
     }
-    Ok(count as usize)
+    // The cells hold two bytes each, which must fit in memory on this platform.
+    usize::try_from(count)
+        .ok()
+        .filter(|c| c.checked_mul(2).is_some_and(|b| b <= isize::MAX as usize))
+        .ok_or_else(|| {
+            token.error(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "With `{}`, the model has more voxels than this platform can hold",
+                    token.text
+                ),
+            )
+        })
 }
 
 impl VoxelModel {
@@ -614,7 +650,7 @@ const SIDES: [[i64; 3]; 6] = [
 ];
 
 fn voxels(
-    m: VoxelModel,
+    m: Cow<'_, VoxelModel>,
     token: Token,
     modifier: &Modifier,
     ctx: &Context,
@@ -658,16 +694,22 @@ fn voxels(
             }
         }
         made.origin = origin;
+        check_origin(made.origin, token)?;
         return Ok(made);
     }
     let mut m = m;
     match modifier {
-        Modifier::Scale(n) => m.unit = scaled_unit(m.unit, *n, token)?,
+        Modifier::Scale(n) => {
+            let m = writable(&mut m, token, ctx)?;
+            m.unit = scaled_unit(m.unit, *n, token)?;
+        }
         Modifier::Offset(v) => {
+            let m = writable(&mut m, token, ctx)?;
             m.origin = [0, 1, 2].map(|i| m.origin[i] - v[i]);
             check_origin(m.origin, token)?;
         }
         Modifier::Recolor(name) => {
+            let m = writable(&mut m, token, ctx)?;
             let p = palette_of(ctx, *name)?;
             let palette = &ctx.palettes[p];
             if palette.keys.len() >= u16::MAX as usize {
@@ -712,6 +754,7 @@ fn voxels(
             m.keys = palette.keys.iter().map(|&(k, _)| k).collect();
         }
         Modifier::Swap((a, ta), (b, tb)) => {
+            let m = writable(&mut m, token, ctx)?;
             let palette = &ctx.palettes[m.palette];
             let ia = key_in(palette, *a, *ta)? as u16 + 1;
             let ib = key_in(palette, *b, *tb)? as u16 + 1;
@@ -729,9 +772,11 @@ fn voxels(
             }
         }
         Modifier::Hollow => {
+            let m = writable(&mut m, token, ctx)?;
             let palette = &ctx.palettes[m.palette];
             let opaque = |c: u16| c != 0 && palette.keys[c as usize - 1].1.is_opaque();
-            let mut cells = m.cells.clone();
+            // The voxels to empty, one bit each, so that the model is not copied.
+            let mut inner = vec![0u64; m.cells.len().div_ceil(64)];
             for y in 0..dims[1] {
                 for z in 0..dims[2] {
                     for x in 0..dims[0] {
@@ -740,12 +785,17 @@ fn voxels(
                             .iter()
                             .all(|s| opaque(m.at(dims, [p[0] + s[0], p[1] + s[1], p[2] + s[2]])));
                         if inside {
-                            cells[index(dims, [x, y, z])] = 0;
+                            let i = index(dims, [x, y, z]);
+                            inner[i / 64] |= 1 << (i % 64);
                         }
                     }
                 }
             }
-            m.cells = cells;
+            for (i, c) in m.cells.iter_mut().enumerate() {
+                if inner[i / 64] >> (i % 64) & 1 == 1 {
+                    *c = 0;
+                }
+            }
         }
         Modifier::Pad(n) => {
             let n = *n as usize;
@@ -814,5 +864,26 @@ fn voxels(
         }
         _ => {}
     }
-    Ok(m)
+    Ok(m.into_owned())
+}
+
+/// `m`, to change in place: copied first when it is still the source, once the copy
+/// is known to fit in the voxel budget.
+fn writable<'m>(
+    m: &'m mut Cow<'_, VoxelModel>,
+    token: Token,
+    ctx: &Context,
+) -> Result<&'m mut VoxelModel, Error> {
+    if let Cow::Borrowed(source) = m {
+        if ctx.voxels.saturating_add(source.cells.len() as u64) > ctx.limits.max_voxels {
+            return Err(token.error(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "With `{}`, the document has more voxels than the limit of {}",
+                    token.text, ctx.limits.max_voxels
+                ),
+            ));
+        }
+    }
+    Ok(m.to_mut())
 }

@@ -91,14 +91,16 @@ impl Built {
     }
 }
 
-/// Meshes `roots` and every model they use, each once. `vertices` counts the vertices
-/// of every mesh made, against [`Limits::max_vertices`].
+/// Meshes `roots` and every model they use, each once, with the whole meshes of the
+/// models that use others when `whole`. `vertices` counts the vertices of every mesh
+/// made, against [`Limits::max_vertices`].
 pub(crate) fn build(
     doc: &Document,
     roots: &[Entry],
     texture: Option<&PaletteTexture>,
     limits: &Limits,
     vertices: &mut u64,
+    whole: bool,
 ) -> Result<Built> {
     let mut built = Built::default();
     for e in postorder(doc, roots) {
@@ -107,7 +109,7 @@ pub(crate) fn build(
             Source::Shapes(m) => primitive::mesh(m, &doc.palettes, texture, limits, vertices)?,
         };
         if let Source::Shapes(m) = doc.source(e) {
-            if !m.uses.is_empty() {
+            if whole && !m.uses.is_empty() {
                 let whole = merge(m, &own, &built, limits, vertices)?;
                 built.whole.insert(e, whole);
             }
@@ -200,6 +202,16 @@ fn merge(
             mesh.translucent_start = mesh.indices.len();
         }
     }
+    // Scales nested deep enough leave `f32`: such a model is refused.
+    if !mesh.positions.iter().flatten().all(|v| v.is_finite()) {
+        return Err(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "Model `{}` is too large: the models it uses are scaled past what `f32` holds",
+                model.name
+            ),
+        ));
+    }
     Ok(mesh)
 }
 
@@ -221,60 +233,124 @@ pub(crate) struct TreeNode {
     pub children: Vec<usize>,
 }
 
-/// The glb tree of `root`, or `None` when it uses no model.
-pub(crate) fn tree(doc: &Document, root: Entry) -> Result<Option<Tree>> {
-    if uses(doc, root).is_empty() {
-        return Ok(None);
+/// What the glb trees of some models need of a document: each model they reach, with
+/// its name, origin, unit and uses. Kept by an [`Export`](crate::Export) so that it
+/// makes each tree only when it writes its glb.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Graph {
+    models: HashMap<Entry, GraphModel>,
+}
+
+#[derive(Clone, Debug)]
+struct GraphModel {
+    name: String,
+    origin: [f32; 3],
+    unit: f32,
+    uses: Vec<Use>,
+}
+
+impl Graph {
+    /// The graph of `roots` and the models they use. Fails when a root that uses
+    /// models would make more than [`MAX_NODES`] nodes.
+    pub(crate) fn new(doc: &Document, roots: &[Entry]) -> Result<Graph> {
+        let mut models = HashMap::new();
+        // The nodes under each model, counted before any is made.
+        let mut count: HashMap<Entry, usize> = HashMap::new();
+        for e in postorder(doc, roots) {
+            let n = uses(doc, e)
+                .iter()
+                .fold(1usize, |sum, u| sum.saturating_add(count[&u.model]));
+            count.insert(e, n);
+            let (origin, unit) = match doc.source(e) {
+                Source::Voxels(m) => (m.origin, m.unit),
+                Source::Shapes(m) => (m.origin, m.unit),
+            };
+            models.insert(
+                e,
+                GraphModel {
+                    name: doc.source(e).name().to_owned(),
+                    origin,
+                    unit,
+                    uses: uses(doc, e).to_vec(),
+                },
+            );
+        }
+        for root in roots {
+            if count[root] > MAX_NODES {
+                return Err(Error::new(
+                    ErrorCode::LimitExceeded,
+                    format!(
+                        "Model `{}` makes more glb nodes than the limit of {MAX_NODES}",
+                        doc.source(*root).name()
+                    ),
+                ));
+            }
+        }
+        Ok(Graph { models })
     }
-    let mut order = postorder(doc, &[root]);
-    // The nodes under each model, counted before any is made.
-    let mut count: HashMap<Entry, usize> = HashMap::new();
-    for &e in &order {
-        let n = uses(doc, e)
-            .iter()
-            .fold(1usize, |sum, u| sum.saturating_add(count[&u.model]));
-        count.insert(e, n);
+
+    fn postorder(&self, root: Entry) -> Vec<Entry> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        seen.insert(root);
+        let mut stack = vec![(root, 0usize)];
+        while let Some(top) = stack.last_mut() {
+            let (e, i) = *top;
+            let list = &self.models[&e].uses;
+            if i < list.len() {
+                top.1 += 1;
+                let child = list[i].model;
+                if seen.insert(child) {
+                    stack.push((child, 0));
+                }
+            } else {
+                out.push(e);
+                stack.pop();
+            }
+        }
+        out
     }
+}
+
+/// The glb tree of `root`, or `None` when it uses no model. `graph` holds `root`,
+/// whose nodes it has counted.
+pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
+    if graph.models[&root].uses.is_empty() {
+        return None;
+    }
+    let mut order = graph.postorder(root);
     // The model's mesh first, then those of the models it uses.
     order.rotate_right(1);
     let part_of: HashMap<Entry, usize> = order.iter().enumerate().map(|(i, &e)| (e, i)).collect();
     let parts = order
         .iter()
-        .map(|&e| (doc.source(e).name().to_owned(), e))
+        .map(|&e| (graph.models[&e].name.clone(), e))
         .collect();
-    if count[&root] > MAX_NODES {
-        return Err(Error::new(
-            ErrorCode::LimitExceeded,
-            format!(
-                "Model `{}` makes more glb nodes than the limit of {MAX_NODES}",
-                doc.source(root).name()
-            ),
-        ));
-    }
     let mut nodes = vec![TreeNode {
-        name: doc.source(root).name().to_owned(),
+        name: graph.models[&root].name.clone(),
         part: part_of[&root],
         matrix: None,
         children: Vec::new(),
     }];
     let mut stack = vec![(0usize, root)];
     while let Some((n, e)) = stack.pop() {
-        let Source::Shapes(model) = doc.source(e) else {
-            continue;
-        };
+        let model = &graph.models[&e];
         for u in &model.uses {
             let index = nodes.len();
             nodes.push(TreeNode {
                 name: u.name.clone(),
                 part: part_of[&u.model],
-                matrix: Some(u.transform.gltf_matrix(offset(model, u))),
+                matrix: Some(
+                    u.transform
+                        .gltf_matrix([0, 1, 2].map(|i| (u.at[i] - model.origin[i]) * model.unit)),
+                ),
                 children: Vec::new(),
             });
             nodes[n].children.push(index);
             stack.push((index, u.model));
         }
     }
-    Ok(Some(Tree { parts, nodes }))
+    Some(Tree { parts, nodes })
 }
 
 /// A triangle in a model's units, with its unit normal and its color, unlit.
@@ -286,95 +362,126 @@ pub(crate) struct Tri {
 }
 
 /// The triangles of the model of primitives `root`, the models it uses included, in
-/// its units: opaque, then translucent. `None` once there would be more than `max`.
+/// its units: opaque, then translucent. `None` once there would be more than `max`,
+/// counted before any model's triangles are moved into another's, or once a point
+/// is not finite.
 pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tri>)> {
+    let order = postorder(doc, &[root]);
+    // Each model's own triangles, and the count of its whole, before any is moved.
+    let mut own: HashMap<Entry, (Vec<Tri>, Vec<Tri>)> = HashMap::new();
+    let mut whole: HashMap<Entry, u64> = HashMap::new();
+    // How many parts use each model, to drop its triangles after the last.
+    let mut users: HashMap<Entry, usize> = HashMap::new();
+    for &e in &order {
+        let tris = own_triangles(doc, e, max)?;
+        let mut count = (tris.0.len() + tris.1.len()) as u64;
+        for u in uses(doc, e) {
+            count = count.saturating_add(whole[&u.model]);
+            *users.entry(u.model).or_default() += 1;
+        }
+        if count > max {
+            return None;
+        }
+        whole.insert(e, count);
+        own.insert(e, tris);
+    }
     let mut memo: HashMap<Entry, (Vec<Tri>, Vec<Tri>)> = HashMap::new();
-    for e in postorder(doc, &[root]) {
-        let tris = match doc.source(e) {
-            Source::Voxels(m) => {
-                let palette = &doc.palettes[m.palette];
-                let (opaque, clear, _) = mesher::quads(m, palette, max / 2)?;
-                let side = |quads: Vec<mesher::Quad>| -> Vec<Tri> {
-                    let mut out = Vec::with_capacity(quads.len() * 2);
-                    for q in quads {
-                        let color = palette
-                            .keys
-                            .get(q.cell as usize - 1)
-                            .map_or(Color::TRANSPARENT, |&(_, c)| c);
-                        let mut normal = [0.0; 3];
-                        normal[q.axis] = if q.positive { 1.0 } else { -1.0 };
-                        let v = q.corners.map(|c| c.map(|v| v as f32));
-                        for corners in [[v[0], v[1], v[2]], [v[0], v[2], v[3]]] {
-                            out.push(Tri {
-                                corners,
-                                normal,
-                                color,
-                            });
-                        }
-                    }
-                    out
+    for e in order {
+        let (mut opaque, mut clear) = own.remove(&e).unwrap_or_default();
+        if let Source::Shapes(m) = doc.source(e) {
+            for u in &m.uses {
+                let (origin, unit) = match doc.source(u.model) {
+                    Source::Voxels(v) => (v.origin, v.unit),
+                    Source::Shapes(s) => (s.origin, s.unit),
                 };
-                (side(opaque), side(clear))
-            }
-            Source::Shapes(m) => {
-                let palette = &doc.palettes[m.palette];
-                let (o, c) = primitive::triangles(m, palette, max)?;
-                let lit = |list: Vec<primitive::Triangle>| -> Vec<Tri> {
-                    list.into_iter()
-                        .map(|t| {
-                            let key = m.keys[t.key as usize];
-                            let color = palette
-                                .keys
-                                .iter()
-                                .find(|(k, _)| *k == key)
-                                .map_or(Color::TRANSPARENT, |&(_, c)| c);
-                            Tri {
-                                corners: t.corners,
-                                normal: t.normal,
-                                color,
-                            }
-                        })
-                        .collect()
-                };
-                let (mut opaque, mut clear) = (lit(o), lit(c));
-                for u in &m.uses {
-                    let (co, cc) = &memo[&u.model];
-                    let total = (opaque.len() + clear.len() + co.len() + cc.len()) as u64;
-                    if total > max {
-                        return None;
+                let k = unit / m.unit;
+                let moved = |t: &Tri| {
+                    let corners = t.corners.map(|q| {
+                        let local = [0, 1, 2].map(|i| (q[i] - origin[i]) * k);
+                        let v = u.transform.apply(local);
+                        [u.at[0] + v[0], u.at[1] + v[1], u.at[2] + v[2]]
+                    });
+                    let corners = if u.transform.flip {
+                        [corners[0], corners[2], corners[1]]
+                    } else {
+                        corners
+                    };
+                    Tri {
+                        corners,
+                        normal: u.transform.apply_normal(t.normal),
+                        color: t.color,
                     }
-                    let used = doc.source(u.model);
-                    let (origin, unit) = match used {
-                        Source::Voxels(v) => (v.origin, v.unit),
-                        Source::Shapes(s) => (s.origin, s.unit),
-                    };
-                    let k = unit / m.unit;
-                    let moved = |t: &Tri| {
-                        let corners = t.corners.map(|q| {
-                            let local = [0, 1, 2].map(|i| (q[i] - origin[i]) * k);
-                            let v = u.transform.apply(local);
-                            [u.at[0] + v[0], u.at[1] + v[1], u.at[2] + v[2]]
-                        });
-                        let corners = if u.transform.flip {
-                            [corners[0], corners[2], corners[1]]
-                        } else {
-                            corners
-                        };
-                        Tri {
-                            corners,
-                            normal: u.transform.apply_normal(t.normal),
-                            color: t.color,
-                        }
-                    };
-                    opaque.extend(co.iter().map(moved));
-                    clear.extend(cc.iter().map(moved));
+                };
+                let (co, cc) = &memo[&u.model];
+                opaque.extend(co.iter().map(moved));
+                clear.extend(cc.iter().map(moved));
+                let left = users.get_mut(&u.model)?;
+                *left -= 1;
+                if *left == 0 {
+                    memo.remove(&u.model);
                 }
-                (opaque, clear)
             }
-        };
-        memo.insert(e, tris);
+            let finite = |t: &Tri| t.corners.iter().flatten().all(|v| v.is_finite());
+            if !opaque.iter().chain(&clear).all(finite) {
+                return None;
+            }
+        }
+        memo.insert(e, (opaque, clear));
     }
     memo.remove(&root)
+}
+
+/// The triangles of model `e` alone, in its units: opaque, then translucent.
+fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tri>)> {
+    Some(match doc.source(e) {
+        Source::Voxels(m) => {
+            let palette = &doc.palettes[m.palette];
+            let (opaque, clear, _) = mesher::quads(m, palette, max / 2)?;
+            let side = |quads: Vec<mesher::Quad>| -> Vec<Tri> {
+                let mut out = Vec::with_capacity(quads.len() * 2);
+                for q in quads {
+                    let color = palette
+                        .keys
+                        .get(q.cell as usize - 1)
+                        .map_or(Color::TRANSPARENT, |&(_, c)| c);
+                    let mut normal = [0.0; 3];
+                    normal[q.axis] = if q.positive { 1.0 } else { -1.0 };
+                    let v = q.corners.map(|c| c.map(|v| v as f32));
+                    for corners in [[v[0], v[1], v[2]], [v[0], v[2], v[3]]] {
+                        out.push(Tri {
+                            corners,
+                            normal,
+                            color,
+                        });
+                    }
+                }
+                out
+            };
+            (side(opaque), side(clear))
+        }
+        Source::Shapes(m) => {
+            let palette = &doc.palettes[m.palette];
+            let (o, c) = primitive::triangles(m, palette, max)?;
+            let lit = |list: Vec<primitive::Triangle>| -> Vec<Tri> {
+                list.into_iter()
+                    .map(|t| {
+                        let key = m.keys[t.key as usize];
+                        let color = palette
+                            .keys
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map_or(Color::TRANSPARENT, |&(_, c)| c);
+                        Tri {
+                            corners: t.corners,
+                            normal: t.normal,
+                            color,
+                        }
+                    })
+                    .collect()
+            };
+            (lit(o), lit(c))
+        }
+    })
 }
 
 /// The box, in `model`'s units, around the model `u` uses, whose box in its own units

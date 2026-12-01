@@ -35,6 +35,19 @@
   `grid:NAME:lathe(N)` turns it as a profile about its left column into rings of
   `N` sides, each colored by its row's outermost cell. Either may go on with
   modifiers. The showcase gains a fence and a barrel.
+- Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
+  faces collapsed to no area are left out, and normals keep their direction however
+  short or long a face's cross product is. Round shapes' bounds and default origins
+  follow their corners. An unknown key is reported once, and keys of groups a shape
+  does not have are not needed. Shapes whose keys are all fully transparent make
+  nothing, and the vertex limit stops meshing as the triangle limit does. Nested
+  scales past `f32` are `LimitExceeded` in a mesh and safe in a preview; previews
+  count a composed model's triangles before moving any, and drop each used model's
+  once its last user has them. Exports make each glb's node tree when they write it,
+  and `Document::glb` holds the limits to the meshes it writes. Mirrored copies keep
+  their line's place. Derived voxel models copy their source only to change it in
+  place, within the budget, and a refused model takes nothing from it; turns keep the
+  origin in bounds, and malformed numbers are reported where written.
 
 ## 0.1.0 (2026-11-27)
 

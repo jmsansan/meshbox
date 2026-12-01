@@ -252,7 +252,7 @@ model camp palette=p unit=1 origin=0,0,0
     assert_eq!(bytes, again);
     // A golden hash: the same on every platform.
     let hash = common::fnv(&bytes);
-    assert_eq!(hash, 0x3bfa_8e8d_e5cd_00ce, "{hash:#x}");
+    assert_eq!(hash, 0x55d1_9d0e_5da3_e553, "{hash:#x}");
 }
 
 #[test]
@@ -328,4 +328,46 @@ fn wide_nesting_is_bounded_without_repeated_work() {
     // One glb node per use is more than the limit.
     assert_eq!(d.glb("m17").unwrap_err().code, ErrorCode::LimitExceeded);
     assert!(d.glb("m10").is_ok());
+}
+
+#[test]
+fn review_of_46_scales_limits_and_order() {
+    // Scales nested past what `f32` holds are refused, by the mesh and the preview,
+    // without a panic.
+    let mut text =
+        format!("{PALETTE}model m0 palette=p unit=1\n  box size=2x2x2 at=-1,0,-1 key=w\n");
+    for i in 1..14 {
+        text.push_str(&format!(
+            "model m{i} palette=p unit=1\n  use=m{} scale=1024\n",
+            i - 1
+        ));
+    }
+    let d = Document::parse(&text).unwrap();
+    assert_eq!(d.mesh("m13").unwrap_err().code, ErrorCode::LimitExceeded);
+    let _ = d.preview(&PreviewOptions::default());
+    // A glb holds a model's own meshes: it fits where the merged mesh does not.
+    let mut text = format!(
+        "{PALETTE}model ball palette=p\n  sphere radius=1 segments=64 rings=64 key=w\nmodel many palette=p\n"
+    );
+    for i in 0..131 {
+        text.push_str(&format!("  use=ball at={},0,0\n", i * 3));
+    }
+    let d = Document::parse(&text).unwrap();
+    assert_eq!(d.mesh("many").unwrap_err().code, ErrorCode::LimitExceeded);
+    let glb = d.glb("many").unwrap();
+    assert_eq!(glb_json(&glb).get("nodes").len(), 132);
+    // A mirrored copy keeps the place of its line among the parts.
+    let d = doc("\
+model sq palette=p unit=1
+  plane size=1x1 key=w
+model m palette=p unit=1 origin=0,0,0
+  part a use=sq at=1,0,0
+  mirror x part=a as=b
+  part c use=sq at=3,0,0
+");
+    let json = glb_json(&d.glb("m").unwrap());
+    let names: Vec<String> = (1..4)
+        .map(|i| json.get("nodes").at(i).get("name").str().to_owned())
+        .collect();
+    assert_eq!(names, ["a", "b", "c"]);
 }

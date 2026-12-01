@@ -1,5 +1,5 @@
 use crate::mesh::Mesh;
-use crate::model::{self, Built, Tree};
+use crate::model::{self, Built};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
@@ -172,7 +172,7 @@ impl Document {
     pub fn mesh_with(&self, name: &str, limits: &Limits) -> Result<Mesh> {
         let e = self.find(name)?;
         let texture = self.palette_texture_with(limits)?;
-        Ok(model::build(self, &[e], texture.as_ref(), limits, &mut 0)?.take(e))
+        Ok(model::build(self, &[e], texture.as_ref(), limits, &mut 0, true)?.take(e))
     }
 
     /// The model named `name` as binary glTF, with the palette texture embedded when
@@ -182,9 +182,11 @@ impl Document {
     }
 
     /// The model named `name` as binary glTF, within `limits`. A part that uses
-    /// another model is a child node that shares that model's mesh.
+    /// another model is a child node that shares that model's mesh; the limits apply
+    /// to the meshes written, not to the merged mesh of [`Document::mesh`].
     pub fn glb_with(&self, name: &str, limits: &Limits) -> Result<Vec<u8>> {
-        self.export_models_with(&[name], limits)?.glb(name)
+        self.export_entries(&[self.find(name)?], limits, false)?
+            .glb(name)
     }
 
     /// Every model meshed, with the palette texture encoded once, within the default
@@ -207,19 +209,25 @@ impl Document {
             .iter()
             .map(|&name| self.find(name))
             .collect::<Result<Vec<_>>>()?;
-        let mut trees = Vec::with_capacity(selected.len());
-        for &e in &selected {
-            trees.push(model::tree(self, e)?);
-        }
+        self.export_entries(&selected, limits, true)
+    }
+
+    /// The models of `selected` meshed, with their whole meshes when `whole`.
+    fn export_entries(&self, selected: &[Entry], limits: &Limits, whole: bool) -> Result<Export> {
+        let graph = model::Graph::new(self, selected)?;
         let texture = self.palette_texture_with(limits)?;
         let png = texture.as_ref().map(|t| png::encode(t.image()));
-        let built = model::build(self, &selected, texture.as_ref(), limits, &mut 0)?;
+        let built = model::build(self, selected, texture.as_ref(), limits, &mut 0, whole)?;
         let models = selected
             .iter()
-            .zip(trees)
-            .map(|(&e, tree)| (self.source(e).name().to_owned(), e, tree))
+            .map(|&e| (self.source(e).name().to_owned(), e))
             .collect();
-        Ok(Export { models, built, png })
+        Ok(Export {
+            models,
+            graph,
+            built,
+            png,
+        })
     }
 
     /// The preview sheet of every model, within the default [`Limits`]: a row per
@@ -310,8 +318,10 @@ pub fn check_with_loader(
 /// ```
 #[derive(Clone, Debug)]
 pub struct Export {
-    /// Each model exported: its name, and its glb tree when it uses other models.
-    models: Vec<(String, Entry, Option<Tree>)>,
+    /// Each model exported, by name.
+    models: Vec<(String, Entry)>,
+    /// What their glb trees are made from, each when its glb is written.
+    graph: model::Graph,
     built: Built,
     png: Option<Vec<u8>>,
 }
@@ -323,7 +333,7 @@ impl Export {
     pub fn meshes(&self) -> impl Iterator<Item = (&str, &Mesh)> {
         self.models
             .iter()
-            .map(|(n, e, _)| (n.as_str(), self.built.whole(*e)))
+            .map(|(n, e)| (n.as_str(), self.built.whole(*e)))
     }
 
     /// The palette texture as PNG, if the document has one.
@@ -343,17 +353,16 @@ impl Export {
 
     /// The model named `name` as binary glTF.
     pub fn glb(&self, name: &str) -> Result<Vec<u8>> {
-        let model = self
-            .models
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`")))?;
+        let model =
+            self.models.iter().find(|(n, _)| n == name).ok_or_else(|| {
+                Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`"))
+            })?;
         self.write(model)
     }
 
-    fn write(&self, (name, e, tree): &(String, Entry, Option<Tree>)) -> Result<Vec<u8>> {
+    fn write(&self, (name, e): &(String, Entry)) -> Result<Vec<u8>> {
         let png = self.png.as_deref();
-        let Some(tree) = tree else {
+        let Some(tree) = model::tree(&self.graph, *e) else {
             let mesh = self.built.whole(*e);
             return gltf::glb(&[gltf::Part { name, mesh }], png);
         };
