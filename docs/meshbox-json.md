@@ -1,0 +1,40 @@
+# meshbox.json
+
+`meshbox render` writes `meshbox.json` next to the files it renders: one object that names them and describes each model. A test (`tests/cli.rs`) renders the showcase and checks that the file has exactly the fields below, at every level.
+
+The file is UTF-8 JSON, written in a fixed order. `version` changes when a field changes meaning or goes away; new fields may be added within a version.
+
+## The file
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | string | Always `"meshbox"`. |
+| `version` | integer | The layout's version: `1`. |
+| `generator` | string | `meshbox` and the crate's version. |
+| `palette` | string | The palette texture's file, `palette.png`. |
+| `preview` | string | The preview sheet's file, `preview.png`. |
+| `models` | array of models | Each model rendered, in the order rendered. |
+
+## A model
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The model's name. |
+| `file` | string | Its glb, `model-NAME.glb`. |
+| `size` | array of 3 integers, or `null` | A voxel model's width, depth and height in voxels; `null` for a model of primitives. |
+| `origin` | array of 3 numbers | The pivot in the model's units, `[x, y, z]`. |
+| `unit` | number | The side of one unit, in meters. |
+| `bounds` | object, or `null` | `min` and `max`, each `[x, y, z]` in meters from the origin, around every vertex of the model's mesh; `null` for an empty mesh. |
+| `triangles` | integer | Triangles in the model's mesh, the models it uses included. |
+| `vertices` | integer | Vertices in that mesh, after equal ones are welded. |
+| `materials` | array of strings | The glb's materials, in order: `"opaque"` when the mesh has opaque triangles, `"translucent"` when it has translucent ones. |
+| `nodes` | array of nodes | The glb's nodes for a model that uses others, its own first; empty for a model with one node. |
+
+## A node
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The part's name; for the first node, the model's. |
+| `model` | string | The model whose own mesh the node draws. |
+| `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node. |
+| `children` | array of integers | The indices of its children in `nodes`. |

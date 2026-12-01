@@ -538,9 +538,25 @@ fn render(
         .map(|(name, mesh)| {
             let file = format!("model-{name}.glb");
             match (document.model(name), document.shape_model(name)) {
-                (Some(m), _) => model_json(name, Some(m.size()), m.origin(), m.unit(), &file, mesh),
-                (None, Some(m)) => model_json(name, None, m.origin(), m.unit(), &file, mesh),
-                (None, None) => model_json(name, None, [0.0; 3], 1.0, &file, mesh),
+                (Some(m), _) => model_json(
+                    name,
+                    Some(m.size()),
+                    m.origin(),
+                    m.unit(),
+                    &file,
+                    mesh,
+                    &export.nodes(name),
+                ),
+                (None, Some(m)) => model_json(
+                    name,
+                    None,
+                    m.origin(),
+                    m.unit(),
+                    &file,
+                    mesh,
+                    &export.nodes(name),
+                ),
+                (None, None) => model_json(name, None, [0.0; 3], 1.0, &file, mesh, &[]),
             }
         })
         .collect();
@@ -625,6 +641,7 @@ fn model_json(
     unit: f32,
     file: &str,
     mesh: &meshbox::Mesh,
+    nodes: &[meshbox::GlbNode],
 ) -> String {
     let stats = mesh.stats();
     let v3 = |v: [f32; 3]| format!("[{}, {}, {}]", v[0], v[1], v[2]);
@@ -651,11 +668,40 @@ fn model_json(
         }
         None => out.push_str("\n      \"bounds\": null,"),
     }
+    // The glb's materials: opaque triangles come first, translucent ones after.
+    let mut materials = Vec::new();
+    if mesh.translucent_start > 0 {
+        materials.push("\"opaque\"");
+    }
+    if mesh.translucent_start < mesh.indices.len() {
+        materials.push("\"translucent\"");
+    }
     let _ = write!(
         out,
-        "\n      \"triangles\": {},\n      \"vertices\": {}\n    }}",
-        stats.triangles, stats.vertices
+        "\n      \"triangles\": {},\n      \"vertices\": {},\n      \"materials\": [{}],\n      \"nodes\": [",
+        stats.triangles,
+        stats.vertices,
+        materials.join(", ")
     );
+    for (i, n) in nodes.iter().enumerate() {
+        let matrix = n.matrix.map_or("null".to_owned(), |m| {
+            let values: Vec<String> = m.iter().map(|v| v.to_string()).collect();
+            format!("[{}]", values.join(", "))
+        });
+        let children: Vec<String> = n.children.iter().map(|c| c.to_string()).collect();
+        let _ = write!(
+            out,
+            "{}\n        {{\"name\": {}, \"model\": {}, \"matrix\": {matrix}, \"children\": [{}]}}",
+            if i == 0 { "" } else { "," },
+            quote(&n.name),
+            quote(&n.model),
+            children.join(", ")
+        );
+    }
+    if !nodes.is_empty() {
+        out.push_str("\n      ");
+    }
+    out.push_str("]\n    }");
     out
 }
 

@@ -241,6 +241,7 @@ pub(crate) fn mesh(
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+    mesh.weld();
     Ok(mesh)
 }
 

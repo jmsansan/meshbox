@@ -6,11 +6,13 @@
 //! IEEE 754 rounds exactly, never from the platform's `sin` and `cos`, so that a model
 //! gives the same bytes on every platform.
 
+use std::collections::HashMap;
+
 use crate::document::Entry;
 use crate::mesh::Mesh;
 use crate::palette::{Palette, PaletteTexture};
 use crate::transform::Transform;
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Color, Error, ErrorCode, Limits, Result};
 
 /// The fewest and most segments around a cylinder, cone or sphere.
 pub(crate) const MIN_SEGMENTS: u32 = 3;
@@ -134,6 +136,9 @@ pub(crate) struct Shape {
     /// Where a turned, scaled or mirrored shape goes: its point `at` is moved to
     /// `place.at` and the rest is mapped around it.
     pub place: Option<Place>,
+    /// For smooth normals, the crease in whole degrees: faces of one key that meet at
+    /// a smaller angle share their normals at their common corners. `None` for flat.
+    pub smooth: Option<u32>,
 }
 
 /// A part moved from where it is written: a point `p` of it goes to
@@ -619,10 +624,12 @@ pub(crate) struct Triangle {
     pub key: u16,
 }
 
-/// A flat face of a model in units, with its unit normal, key and translucency.
+/// A flat face of a model in units, with its unit normal, the normal of each corner
+/// (the face's own unless smoothed), key and translucency.
 struct Polygon {
     corners: Vec<[f32; 3]>,
     normal: [f32; 3],
+    normals: Vec<[f32; 3]>,
     key: u16,
     translucent: bool,
 }
@@ -631,6 +638,47 @@ struct Polygon {
 enum Over {
     Triangles,
     Vertices,
+}
+
+/// The normal of each corner of `faces`, `(corners, normal, key)` of one shape: the
+/// normalized sum, in face order, of the normals of the faces of the same key that
+/// share the corner's position and meet the corner's face at less than `crease`
+/// degrees, the face itself included.
+/// A face before smoothing: its corners, its normal and its key.
+type Flat = (Vec<[f32; 3]>, [f32; 3], u16);
+
+fn smoothed(faces: &[Flat], crease: u32) -> Vec<Vec<[f32; 3]>> {
+    let [cos, _] = turn(crease.min(180), 360);
+    let bits = |p: [f32; 3]| p.map(|v| (v + 0.0).to_bits());
+    let mut around: HashMap<([u32; 3], u16), Vec<usize>> = HashMap::new();
+    for (i, (corners, _, key)) in faces.iter().enumerate() {
+        for &c in corners {
+            let list = around.entry((bits(c), *key)).or_default();
+            if list.last() != Some(&i) {
+                list.push(i);
+            }
+        }
+    }
+    faces
+        .iter()
+        .enumerate()
+        .map(|(i, (corners, n, key))| {
+            corners
+                .iter()
+                .map(|&c| {
+                    let mut sum = [0.0f32; 3];
+                    for &j in &around[&(bits(c), *key)] {
+                        let m = faces[j].1;
+                        let dot = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+                        if j == i || dot > cos {
+                            sum = [sum[0] + m[0], sum[1] + m[1], sum[2] + m[2]];
+                        }
+                    }
+                    normalize(sum)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// The polygons of `model`, each as its corners, normal and key, opaque ones first,
@@ -664,6 +712,7 @@ fn polygons(
         }) {
             continue;
         }
+        let mut kept = Vec::new();
         for f in faces(shape) {
             let index = Group::ALL.iter().position(|g| *g == f.group).unwrap_or(0);
             let key = shape.keys[index];
@@ -684,9 +733,18 @@ fn polygons(
                 return Err(Over::Vertices);
             }
             let normal = normalize(cross);
+            kept.push((f.corners, normal, key));
+        }
+        let corner_normals = match shape.smooth {
+            Some(crease) => smoothed(&kept, crease),
+            None => kept.iter().map(|(c, n, _)| vec![*n; c.len()]).collect(),
+        };
+        for ((corners, normal, key), normals) in kept.into_iter().zip(corner_normals) {
+            let c = color(key).unwrap_or(Color::TRANSPARENT);
             let entry = Polygon {
-                corners: f.corners,
+                corners,
                 normal,
+                normals,
                 key,
                 translucent: !c.is_opaque(),
             };
@@ -714,6 +772,7 @@ pub(crate) fn triangles(
         normal,
         key,
         translucent,
+        ..
     } in polygons(model, palette, max, u64::MAX).ok()?
     {
         for i in 1..corners.len() - 1 {
@@ -779,18 +838,19 @@ pub(crate) fn mesh(
     let mut translucent_start = None;
     for Polygon {
         corners,
-        normal,
+        normals,
         key,
         translucent,
+        ..
     } in &polygons
     {
         if *translucent && translucent_start.is_none() {
             translucent_start = Some(mesh.indices.len());
         }
         let base = mesh.positions.len() as u32;
-        for &c in corners {
+        for (&c, &n) in corners.iter().zip(normals) {
             mesh.positions.push(position(c, model.origin, model.unit));
-            mesh.normals.push(*normal);
+            mesh.normals.push(n);
             mesh.uvs.push(uvs[*key as usize]);
         }
         for i in 1..corners.len() as u32 - 1 {
@@ -800,6 +860,7 @@ pub(crate) fn mesh(
     }
     mesh.translucent_start = translucent_start.unwrap_or(mesh.indices.len());
     mesh.naive_triangles = mesh.indices.len() as u64 / 3;
+    mesh.weld();
     Ok(mesh)
 }
 

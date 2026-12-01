@@ -43,6 +43,35 @@ pub struct Bounds {
 }
 
 impl Mesh {
+    /// Welds the vertices of equal position, normal and UV, by their bits (with `-0`
+    /// as `0`): the first of each in vertex order stays, and indices point to it.
+    pub(crate) fn weld(&mut self) {
+        let n = self.positions.len();
+        let bits = |v: f32| (v + 0.0).to_bits();
+        let mut first: std::collections::HashMap<[u32; 8], u32> =
+            std::collections::HashMap::with_capacity(n);
+        let mut to = Vec::with_capacity(n);
+        let mut kept = 0usize;
+        for i in 0..n {
+            let (p, q, t) = (self.positions[i], self.normals[i], self.uvs[i]);
+            let key = [p[0], p[1], p[2], q[0], q[1], q[2], t[0], t[1]].map(bits);
+            let index = *first.entry(key).or_insert_with(|| {
+                self.positions[kept] = p;
+                self.normals[kept] = q;
+                self.uvs[kept] = t;
+                kept += 1;
+                kept as u32 - 1
+            });
+            to.push(index);
+        }
+        self.positions.truncate(kept);
+        self.normals.truncate(kept);
+        self.uvs.truncate(kept);
+        for i in &mut self.indices {
+            *i = to[*i as usize];
+        }
+    }
+
     /// The counts of vertices and triangles.
     pub fn stats(&self) -> MeshStats {
         MeshStats {

@@ -302,6 +302,20 @@ pub fn check_with_loader(
     }
 }
 
+/// A node of a composed model's glb (#22), as [`Export::nodes`] lists them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlbNode {
+    /// The part's name; for the first node, the model's.
+    pub name: String,
+    /// The model whose own mesh the node draws.
+    pub model: String,
+    /// Where the node sits in its parent, a column-major 4×4 matrix in meters;
+    /// `None` for the first node.
+    pub matrix: Option<[f32; 16]>,
+    /// The indices of its children in the list.
+    pub children: Vec<usize>,
+}
+
 /// A document's models meshed and its palette texture encoded, ready to write.
 ///
 /// ```
@@ -349,6 +363,28 @@ impl Export {
             let bytes = self.write(model)?;
             Ok((format!("model-{}.glb", model.0), bytes))
         })
+    }
+
+    /// The nodes of the glb of the model named `name`, its own node first, each with
+    /// the indices of its children in the list: one node for each part that uses a
+    /// model, however deeply nested. Empty for a model that uses no other, whose glb
+    /// has one node, and for a name not exported.
+    pub fn nodes(&self, name: &str) -> Vec<GlbNode> {
+        let Some((_, e)) = self.models.iter().find(|(n, _)| n == name) else {
+            return Vec::new();
+        };
+        let Some(tree) = model::tree(&self.graph, *e) else {
+            return Vec::new();
+        };
+        tree.nodes
+            .iter()
+            .map(|n| GlbNode {
+                name: n.name.clone(),
+                model: tree.parts[n.part].0.clone(),
+                matrix: n.matrix,
+                children: n.children.clone(),
+            })
+            .collect()
     }
 
     /// The model named `name` as binary glTF.

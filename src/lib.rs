@@ -32,7 +32,7 @@ mod transform;
 mod voxel;
 
 pub use document::{
-    Document, Export, check, check_file_with_loader, check_with, check_with_loader,
+    Document, Export, GlbNode, check, check_file_with_loader, check_with, check_with_loader,
 };
 pub use error::{Error, ErrorCode, Position, Result};
 pub use image::{Color, Image};
