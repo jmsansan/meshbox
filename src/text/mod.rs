@@ -1,6 +1,7 @@
 //! The text format: definitions parsed from lines of words, then resolved.
 
 mod derive;
+mod grid;
 mod import;
 pub(crate) mod lex;
 mod shapes;
@@ -19,7 +20,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels` or `model`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model` or `grid`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -93,6 +94,7 @@ pub(crate) fn parse(
         models: Vec::new(),
         shape_models: Vec::new(),
         derived: Vec::new(),
+        grids: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -185,6 +187,7 @@ struct Parser<'a, 'l> {
     models: Vec<ModelDef<'a>>,
     shape_models: Vec<shapes::ShapeModelDef<'a>>,
     derived: Vec<derive::DerivedDef<'a>>,
+    grids: Vec<grid::GridDef<'a>>,
     /// The models in definition order.
     order: Vec<Def>,
     definitions: usize,
@@ -453,6 +456,7 @@ impl<'a> Parser<'a, '_> {
             }
             "voxels" => self.voxels(node),
             "model" => self.shape_model(node),
+            "grid" => self.grid(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -1060,8 +1064,9 @@ impl<'a> Parser<'a, '_> {
                 keys,
             });
         }
+        let grids = self.resolve_grids(&index, &kept, &written);
         let (models, shape_models, order) =
-            self.resolve_models(&index, &kept, &written, &repeated, voxel_models);
+            self.resolve_models(&index, &kept, &written, &repeated, voxel_models, &grids);
         Document {
             palettes: kept,
             models,

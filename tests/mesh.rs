@@ -317,6 +317,8 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         ("chest".to_owned(), 12330553668500654426),
         ("fence_post".to_owned(), 11905619498487557074),
         ("well".to_owned(), 17814713038400189093),
+        ("fence".to_owned(), 16135873024284658575),
+        ("barrel".to_owned(), 5860093711879086688),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }

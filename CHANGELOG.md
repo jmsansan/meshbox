@@ -30,6 +30,11 @@
   `hollow`, `pad(n)`, `crop` and `outline(KEY)`. Derivations and `use=` share one
   graph: cycles are `Cycle`, depth is bounded by `max_nesting`, and derived voxels
   count toward `max_voxels`.
+- Grids (#21): `grid NAME WxH [palette=P]`, rows of keys as a one-layer spritebox
+  sprite. `grid:NAME:extrude(D)` stands it up as a voxel model `D` deep, facing +Z;
+  `grid:NAME:lathe(N)` turns it as a profile about its left column into rings of
+  `N` sides, each colored by its row's outermost cell. Either may go on with
+  modifiers. The showcase gains a fence and a barrel.
 
 ## 0.1.0 (2026-11-27)
 
