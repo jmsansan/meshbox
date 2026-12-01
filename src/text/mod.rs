@@ -1024,17 +1024,19 @@ impl<'a> Parser<'a, '_> {
             let total = self.voxels.saturating_add(count);
             // A model whose levels have errors is not made, and takes nothing from the
             // budget; its keys are still checked.
-            // Once the document has an error it fails: nothing more is made, and the
-            // budget is not charged, so that no model gets a limit it would not meet.
-            let made = def.body_ok && self.errors.found() == 0;
+            let made = def.body_ok;
             if made && total > self.limits.max_voxels {
-                self.errors.push(def.name.error(
-                    ErrorCode::LimitExceeded,
-                    format!(
-                        "With model `{}`, the document has more voxels than the limit of {}",
-                        def.name.text, self.limits.max_voxels
-                    ),
-                ));
+                // Past the budget, a document that already has an error is not told so
+                // again: a malformed model may be what filled it.
+                if self.errors.found() == 0 {
+                    self.errors.push(def.name.error(
+                        ErrorCode::LimitExceeded,
+                        format!(
+                            "With model `{}`, the document has more voxels than the limit of {}",
+                            def.name.text, self.limits.max_voxels
+                        ),
+                    ));
+                }
                 continue;
             }
             let mut cells = if made {

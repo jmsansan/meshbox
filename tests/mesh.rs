@@ -584,3 +584,37 @@ fn fifth_review_before_0_2_0() {
     let errors = meshbox::check_with(&text, &limits);
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
+
+#[test]
+fn sixth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\npalette q\n  r #ff0000\n";
+    // An unrelated error leaves the other diagnostics.
+    let text =
+        format!("{p}bogus\nvoxels v 1x1x1 palette=p\n  level 0\n    w\nvoxels c = v:recolor(q)\n");
+    let codes: Vec<_> = meshbox::check(&text).iter().map(|e| e.code).collect();
+    assert!(
+        codes.contains(&meshbox::ErrorCode::UnknownName),
+        "{codes:?}"
+    );
+    // Every triangle written has area in meters, and the count matches the limit.
+    for unit in ["0.1", "1.1"] {
+        let d = Document::parse(&format!("{p}model m palette=p unit={unit} origin=0,0,0\n  cylinder radius=0.0625 height=1 segments=16 at=65536,0,65536 key=w\n")).unwrap();
+        let mesh = d.mesh("m").unwrap();
+        for t in mesh.indices.chunks(3) {
+            let c = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize].map(f64::from));
+            let a = [0, 1, 2].map(|i| c[1][i] - c[0][i]);
+            let b = [0, 1, 2].map(|i| c[2][i] - c[0][i]);
+            let cross = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            assert!(cross != [0.0; 3], "{unit}");
+        }
+        let limits = meshbox::Limits {
+            max_triangles: mesh.stats().triangles,
+            ..meshbox::Limits::default()
+        };
+        assert!(d.mesh_with("m", &limits).is_ok());
+    }
+}

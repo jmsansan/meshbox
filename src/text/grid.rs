@@ -200,15 +200,18 @@ impl<'a> Parser<'a, '_> {
                 // Counted when the grid is made, so that a grid with errors takes
                 // nothing from the budget.
                 let total = self.voxels.saturating_add(u64::from(w) * u64::from(h));
-                let made = def.body_ok && self.errors.found() == 0;
+                let made = def.body_ok;
                 if made && total > self.limits.max_voxels {
-                    self.errors.push(def.name.error(
-                        ErrorCode::LimitExceeded,
-                        format!(
-                            "With grid `{}`, the document has more voxels than the limit of {}",
-                            def.name.text, self.limits.max_voxels
-                        ),
-                    ));
+                    // As for voxel models: not told again past an earlier error.
+                    if self.errors.found() == 0 {
+                        self.errors.push(def.name.error(
+                            ErrorCode::LimitExceeded,
+                            format!(
+                                "With grid `{}`, the document has more voxels than the limit of {}",
+                                def.name.text, self.limits.max_voxels
+                            ),
+                        ));
+                    }
                     return None;
                 }
                 let mut cells = if made {

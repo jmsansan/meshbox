@@ -514,6 +514,12 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Whether a triangle of `model`, in its units, has no area once in meters, where its
+/// mesh holds it.
+fn collapsed_in_meters(model: &ShapeModel, p: [[f32; 3]; 3]) -> bool {
+    collapsed(p.map(|c| position(c, model.origin, model.unit)))
+}
+
 /// Whether a triangle has no area in `f32`: its two edges' cross product is zero.
 pub(crate) fn collapsed(p: [[f32; 3]; 3]) -> bool {
     // In `f64`, far finer than the `f32` corners, so that tiny edges do not underflow
@@ -767,9 +773,11 @@ fn polygons(
                     continue;
                 }
             }
-            // Only the fan triangles with area count, as only they are written.
+            // Only the fan triangles with area in meters count, as only they are written.
             triangles += (1..f.corners.len() - 1)
-                .filter(|&i| !collapsed([f.corners[0], f.corners[i], f.corners[i + 1]]))
+                .filter(|&i| {
+                    !collapsed_in_meters(model, [f.corners[0], f.corners[i], f.corners[i + 1]])
+                })
                 .count() as u64;
             vertices += f.corners.len() as u64;
             if triangles > max_triangles {
@@ -827,7 +835,7 @@ pub(crate) fn triangles(
                 normal,
                 key,
             };
-            if collapsed(t.corners) {
+            if collapsed_in_meters(model, t.corners) {
                 continue;
             }
             if translucent {
@@ -904,10 +912,9 @@ pub(crate) fn mesh(
         }
         for i in 1..corners.len() as u32 - 1 {
             let t = [base, base + i, base + i + 1];
-            // A fan triangle whose corners round onto a line has no area: left out,
-            // judged in units as `polygons` counts it, so that the count holds.
-            let i = i as usize;
-            if collapsed([corners[0], corners[i], corners[i + 1]]) {
+            // A fan triangle whose corners round onto a line in meters has no area: left
+            // out, as `polygons` counts it, so that the count holds.
+            if collapsed(t.map(|v| mesh.positions[v as usize])) {
                 continue;
             }
             mesh.indices.extend_from_slice(&t);

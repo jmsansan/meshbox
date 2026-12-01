@@ -68,8 +68,9 @@ Primitives, composition and derived models.
   A fourth: models and grids whose levels or rows have errors are never made, so
   they take nothing from the budget; collapse tests run in `f64`; only fan
   triangles with area count toward the triangle limit.
-  A fifth: once a document has an error, no voxel model or grid is made or
-  charged; the triangles a primitive writes are those it counts.
+  A fifth: a primitive writes exactly the fan triangles it counts, those with area in
+  meters, in its mesh and its preview; past the voxel budget, a document that
+  already has an error is not told so again, and its other diagnostics stay.
 - Review of #45 to #47: sizes are 1/64 to 65536 units and scales 1/1024 to 1024;
   faces collapsed to no area are left out, and normals keep their direction however
   short or long a face's cross product is. Round shapes' bounds and default origins
