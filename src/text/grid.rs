@@ -22,6 +22,8 @@ pub(crate) struct GridDef<'a> {
     pub palette: Option<Token<'a>>,
     /// Each row with its index from the top.
     pub rows: Vec<(usize, Token<'a>)>,
+    /// Whether its rows had no error: only then is the grid made.
+    pub body_ok: bool,
 }
 
 /// A grid once its keys are found in its palette.
@@ -82,6 +84,7 @@ impl<'a> Parser<'a, '_> {
         let rest = header.finish("grid", "`palette=`");
         first_error([palette.as_ref().err(), rest.as_ref().err()])?;
         let palette = palette?;
+        let found = self.errors.found();
         let mut rows = Vec::new();
         for child in &node.children {
             let tokens = &child.line.tokens;
@@ -136,6 +139,7 @@ impl<'a> Parser<'a, '_> {
             size: [width, height],
             palette,
             rows,
+            body_ok: self.errors.found() == found,
         });
         Ok(())
     }
@@ -196,7 +200,8 @@ impl<'a> Parser<'a, '_> {
                 // Counted when the grid is made, so that a grid with errors takes
                 // nothing from the budget.
                 let total = self.voxels.saturating_add(u64::from(w) * u64::from(h));
-                if total > self.limits.max_voxels {
+                let made = def.body_ok;
+                if made && total > self.limits.max_voxels {
                     self.errors.push(def.name.error(
                         ErrorCode::LimitExceeded,
                         format!(
@@ -206,7 +211,11 @@ impl<'a> Parser<'a, '_> {
                     ));
                     return None;
                 }
-                let mut cells = vec![0u16; w as usize * h as usize];
+                let mut cells = if made {
+                    vec![0u16; w as usize * h as usize]
+                } else {
+                    Vec::new()
+                };
                 let mut ok = true;
                 for &(y, row) in &def.rows {
                     for (x, key) in row.text.chars().enumerate() {
@@ -227,9 +236,12 @@ impl<'a> Parser<'a, '_> {
                         if palette.keys[k].1.a == 0 || x >= w as usize {
                             continue;
                         }
-                        cells[y * w as usize + x] = k as u16 + 1;
+                        if made {
+                            cells[y * w as usize + x] = k as u16 + 1;
+                        }
                     }
                 }
+                let ok = ok && made;
                 if ok {
                     self.voxels = total;
                 }

@@ -209,6 +209,10 @@ impl Errors {
             self.heap.pop();
         }
     }
+    /// How many errors were found so far, kept or not.
+    pub(crate) fn found(&self) -> u64 {
+        self.found
+    }
     /// Whether an error at `position` would be kept: callers skip formatting the
     /// message of one that would not.
     pub(crate) fn keeps(&self, position: Option<Position>) -> bool {

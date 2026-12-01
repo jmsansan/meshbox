@@ -523,3 +523,33 @@ fn third_review_before_0_2_0() {
     let d = Document::parse(&format!("{p}model m palette=p unit=1 normals=smooth crease=0\n  cylinder radius=1 height=1 segments=8 scale=1024,1,0.0009765625 key=w\n")).unwrap();
     assert_eq!(d.mesh("m").unwrap().stats().vertices, 8 * 4 + 8 * 2);
 }
+
+#[test]
+fn fourth_review_before_0_2_0() {
+    let p = "palette p\n  w #ffffff\n";
+    // A model whose levels have errors takes nothing from the budget.
+    let limits = meshbox::Limits {
+        max_voxels: 2,
+        ..meshbox::Limits::default()
+    };
+    let text = format!(
+        "{p}voxels bad 2x1x1 palette=p\n  level 0\n    w\nvoxels small 1x1x1 palette=p\n  level 0\n    w\n"
+    );
+    let errors = meshbox::check_with(&text, &limits);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, meshbox::ErrorCode::SizeMismatch);
+    // A long thin turned plane keeps both triangles.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1 origin=0,0,0\n  plane size=32768x1 rotate=0,27,0 scale=1,1,0.0009765625 key=w\n")).unwrap();
+    assert_eq!(d.mesh("m").unwrap().stats().triangles, 2);
+    // Fan triangles without area do not count toward the preview's limit.
+    let d = Document::parse(&format!("{p}model m palette=p unit=1\n  cylinder radius=0.015625 height=1 segments=64 at=65536,0,65536 key=w\n")).unwrap();
+    let written = d.mesh("m").unwrap().stats().triangles;
+    let limits = meshbox::Limits {
+        max_triangles: written,
+        ..meshbox::Limits::default()
+    };
+    assert!(
+        d.preview_with(&meshbox::PreviewOptions::default(), &limits)
+            .is_ok()
+    );
+}

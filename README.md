@@ -536,7 +536,7 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 | `max_palette_colors` | 256 | Keys in one palette |
 | `max_voxel_side` | 256 | Width, depth or height of one voxel model |
 | `max_voxels` | 16777216 | Voxels of all models together |
-| `max_triangles` | 1048576 | Triangles in one model's mesh |
+| `max_triangles` | 1048576 | Triangles in one model's mesh; a preview counts a used model's triangles before they are moved, so those a part's scale would collapse count too |
 | `max_vertices` | 4194304 | Vertices of all meshes together |
 | `max_image_side` | 8192 | Side of any image created |
 | `max_image_pixels` | 16777216 | Pixels of any image created |

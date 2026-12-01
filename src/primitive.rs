@@ -516,14 +516,11 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 /// Whether a triangle has no area in `f32`: its two edges' cross product is zero.
 pub(crate) fn collapsed(p: [[f32; 3]; 3]) -> bool {
-    let scaled = |v: [f32; 3]| {
-        let largest = v[0].abs().max(v[1].abs()).max(v[2].abs());
-        (largest > 0.0).then(|| v.map(|c| c / largest))
-    };
-    match (scaled(sub(p[1], p[0])), scaled(sub(p[2], p[0]))) {
-        (Some(a), Some(b)) => cross(a, b) == [0.0; 3],
-        _ => true,
-    }
+    // In `f64`, far finer than the `f32` corners, so that tiny edges do not underflow
+    // and no rounding of their directions makes two edges parallel.
+    let edge = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]));
+    let (a, b) = (edge(p[0], p[1]), edge(p[0], p[2]));
+    a[1] * b[2] == a[2] * b[1] && a[2] * b[0] == a[0] * b[2] && a[0] * b[1] == a[1] * b[0]
 }
 
 /// The unnormalized normal of a polygon from every edge (Newell's method).
@@ -770,7 +767,10 @@ fn polygons(
                     continue;
                 }
             }
-            triangles += f.corners.len() as u64 - 2;
+            // Only the fan triangles with area count, as only they are written.
+            triangles += (1..f.corners.len() - 1)
+                .filter(|&i| !collapsed([f.corners[0], f.corners[i], f.corners[i + 1]]))
+                .count() as u64;
             vertices += f.corners.len() as u64;
             if triangles > max_triangles {
                 return Err(Over::Triangles);

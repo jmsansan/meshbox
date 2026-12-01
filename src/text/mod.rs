@@ -178,6 +178,8 @@ struct ModelDef<'a> {
     unit: f32,
     /// For each level that is written: its height and its rows.
     levels: Vec<(u32, Vec<(usize, Token<'a>)>)>,
+    /// Whether its levels and rows had no error: only then is the model made.
+    body_ok: bool,
 }
 
 struct Parser<'a, 'l> {
@@ -830,6 +832,7 @@ impl<'a> Parser<'a, '_> {
             ));
         }
         let [width, depth, height] = size;
+        let found = self.errors.found();
         let mut levels: Vec<(u32, Vec<(usize, Token<'a>)>)> = Vec::new();
         let mut level_lines: Vec<(u32, Position)> = Vec::new();
         for child in &node.children {
@@ -901,6 +904,7 @@ impl<'a> Parser<'a, '_> {
             origin,
             unit,
             levels,
+            body_ok: self.errors.found() == found,
         });
         self.order.push(Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -1018,7 +1022,10 @@ impl<'a> Parser<'a, '_> {
             let [w, d, _] = def.size;
             let count: u64 = def.size.iter().map(|&s| u64::from(s)).product();
             let total = self.voxels.saturating_add(count);
-            if total > self.limits.max_voxels {
+            // A model whose levels have errors is not made, and takes nothing from the
+            // budget; its keys are still checked.
+            let made = def.body_ok;
+            if made && total > self.limits.max_voxels {
                 self.errors.push(def.name.error(
                     ErrorCode::LimitExceeded,
                     format!(
@@ -1028,7 +1035,11 @@ impl<'a> Parser<'a, '_> {
                 ));
                 continue;
             }
-            let mut cells = vec![0u16; def.size.iter().map(|&s| s as usize).product()];
+            let mut cells = if made {
+                vec![0u16; def.size.iter().map(|&s| s as usize).product()]
+            } else {
+                Vec::new()
+            };
             let mut ok = true;
             for (y, rows) in &def.levels {
                 for &(z, row) in rows {
@@ -1058,11 +1069,13 @@ impl<'a> Parser<'a, '_> {
                             continue;
                         }
                         let i = ((*y as usize * d as usize) + z) * w as usize + x;
-                        cells[i] = k as u16 + 1;
+                        if made {
+                            cells[i] = k as u16 + 1;
+                        }
                     }
                 }
             }
-            if !ok {
+            if !ok || !made {
                 continue;
             }
             self.voxels = total;
