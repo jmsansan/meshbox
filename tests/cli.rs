@@ -802,3 +802,95 @@ fn meshbox_json_matches_its_documented_schema() {
     assert_eq!(scene.get("nodes").at(1).get("matrix").len(), 16);
     assert_eq!(scene.get("materials").len(), 2);
 }
+
+#[test]
+fn render_variants_writes_a_grid_of_seeds() {
+    let d = dir("variants");
+    let file = d.join("trees.meshbox");
+    std::fs::write(
+        &file,
+        "palette p\n  t #6b4423\n  g #4f8a3a\ntree oak palette=p seed=5\n  trunk height=8 key=t\n  branch levels=1 count=3 jitter=30\n  leaves size=4 keys=g\nvoxels dot 1x1x1 palette=p\n  level 0\n    g\n",
+    )
+    .unwrap();
+    let out = d.join("out");
+    let (file, out_dir) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let output = meshbox(&[
+        "render",
+        file,
+        "--out",
+        out_dir,
+        "--model",
+        "oak",
+        "--variants",
+        "9",
+        "--scale",
+        "2",
+    ]);
+    assert_eq!(
+        status(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files = listing(&out);
+    for seed in 5..14 {
+        assert!(
+            files.contains(&format!("model-oak_s{seed}.glb")),
+            "{files:?}"
+        );
+    }
+    assert!(!files.contains(&"model-oak.glb".to_owned()));
+    // Three a row: the sheet is about three cells wide and three high.
+    let preview = common::decode_png(&std::fs::read(out.join("preview.png")).unwrap());
+    let one = meshbox::Document::parse(&std::fs::read_to_string(d.join("trees.meshbox")).unwrap())
+        .unwrap()
+        .variants("oak", 1)
+        .unwrap();
+    let single = one
+        .preview_grid_with(
+            &["oak_s5"],
+            1,
+            &meshbox::PreviewOptions {
+                scale: 2,
+                grid: true,
+            },
+            &meshbox::Limits::default(),
+        )
+        .unwrap();
+    assert!(
+        preview.width >= 3 * (single.width() - 16),
+        "{} {}",
+        preview.width,
+        single.width()
+    );
+    assert!(preview.width < 4 * single.width());
+    assert!(preview.height >= 3 * (single.height() - 16));
+    assert!(preview.height < 4 * single.height());
+    let manifest = std::fs::read_to_string(out.join("meshbox.json")).unwrap();
+    assert!(manifest.contains("\"oak_s13\""));
+    // Usage and model errors.
+    let output = meshbox(&["render", file, "--out", out_dir, "--variants", "9"]);
+    assert_eq!(status(&output), 2);
+    let output = meshbox(&[
+        "render",
+        file,
+        "--out",
+        out_dir,
+        "--model",
+        "oak",
+        "--variants",
+        "0",
+    ]);
+    assert_eq!(status(&output), 2);
+    let output = meshbox(&[
+        "render",
+        file,
+        "--out",
+        out_dir,
+        "--model",
+        "dot",
+        "--variants",
+        "2",
+    ]);
+    assert_eq!(status(&output), 1);
+}

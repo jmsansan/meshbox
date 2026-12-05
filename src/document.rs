@@ -1,3 +1,4 @@
+use crate::generate::Tree;
 use crate::mesh::Mesh;
 use crate::model::{self, Built};
 use crate::palette::{Palette, PaletteTexture};
@@ -6,6 +7,9 @@ use crate::primitive::ShapeModel;
 use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
+
+/// The most variants [`Document::variants`] makes at once.
+pub const MAX_VARIANTS: u32 = 256;
 
 /// A parsed meshbox file: its palettes and its models.
 ///
@@ -24,6 +28,8 @@ pub struct Document {
     pub(crate) models: Vec<VoxelModel>,
     pub(crate) shape_models: Vec<ShapeModel>,
     pub(crate) terrains: Vec<Terrain>,
+    /// The trees, each also a voxel model of the same name.
+    pub(crate) trees: Vec<Tree>,
     /// Every model, of voxels or of primitives, in definition order.
     pub(crate) order: Vec<Entry>,
 }
@@ -146,6 +152,80 @@ impl Document {
     /// The terrain named `name`.
     pub fn terrain(&self, name: &str) -> Option<&Terrain> {
         self.terrains.iter().find(|t| t.name == name)
+    }
+
+    /// The trees, in definition order; each is also a voxel model of the same name.
+    pub fn trees(&self) -> &[Tree] {
+        &self.trees
+    }
+
+    /// The tree named `name`.
+    pub fn tree(&self, name: &str) -> Option<&Tree> {
+        self.trees.iter().find(|t| t.name == name)
+    }
+
+    /// The variants of the generated model named `name`, within the default
+    /// [`Limits`]: a document with the same palettes whose models are the model grown
+    /// from the `n` seeds `seed..seed + n` (wrapping), named `NAME_sSEED`, in order.
+    ///
+    /// ```
+    /// let document = meshbox::Document::parse(
+    ///     "palette p\n  t #6b4423\n  g #4f8a3a\ntree oak palette=p seed=12\n  trunk height=12 key=t\n  branch levels=2 count=3 jitter=20\n  leaves size=6 keys=g\n",
+    /// )?;
+    /// let variants = document.variants("oak", 3)?;
+    /// assert_eq!(variants.model_names(), ["oak_s12", "oak_s13", "oak_s14"]);
+    /// let (first, oak) = (variants.model("oak_s12").unwrap(), document.model("oak").unwrap());
+    /// assert_eq!((first.size(), first.solid_count()), (oak.size(), oak.solid_count()));
+    /// # Ok::<(), meshbox::Error>(())
+    /// ```
+    pub fn variants(&self, name: &str, n: u32) -> Result<Document> {
+        self.variants_with(name, n, &Limits::default())
+    }
+
+    /// The variants of the generated model named `name`, within `limits`: their voxels
+    /// count together toward `max_voxels`. `n` is 1 to [`MAX_VARIANTS`].
+    pub fn variants_with(&self, name: &str, n: u32, limits: &Limits) -> Result<Document> {
+        let tree = self.tree(name).ok_or_else(|| {
+            let message = if self.find(name).is_ok() {
+                format!("Model `{name}` is not generated from a seed, so it has no variants")
+            } else {
+                format!("Unknown model `{name}`")
+            };
+            Error::new(ErrorCode::UnknownName, message)
+        })?;
+        if !(1..=MAX_VARIANTS).contains(&n) {
+            return Err(Error::new(
+                ErrorCode::InvalidArgument,
+                format!("Variants are 1 to {MAX_VARIANTS}, not {n}"),
+            ));
+        }
+        let side = limits.max_voxel_side;
+        let mut budget = limits.max_voxels;
+        let mut models = Vec::with_capacity(n as usize);
+        let mut trees = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let seed = tree.seed.wrapping_add(u64::from(i));
+            let variant = format!("{name}_s{seed}");
+            let (model, tips) = tree
+                .grow(variant.clone(), seed, side, budget)
+                .map_err(|e| Error::new(ErrorCode::LimitExceeded, e.message(&variant)))?;
+            budget -= model.cells.len() as u64;
+            trees.push(Tree {
+                name: variant,
+                seed,
+                tips,
+                ..tree.clone()
+            });
+            models.push(model);
+        }
+        Ok(Document {
+            palettes: self.palettes.clone(),
+            order: (0..models.len()).map(Entry::Voxels).collect(),
+            models,
+            shape_models: Vec::new(),
+            terrains: Vec::new(),
+            trees,
+        })
     }
 
     /// The corner heights of the terrain named `name` as a physics engine's height
@@ -286,6 +366,36 @@ impl Document {
             .map(|&name| self.find(name))
             .collect::<Result<Vec<_>>>()?;
         preview::sheet(self, &models, options, limits)
+    }
+
+    /// A grid sheet of the models named in `names`, `columns` a row, within `limits`:
+    /// each model's name above its 3/4 view, as large as the largest. With
+    /// [`Document::variants`], a sheet of a generator's seeds.
+    ///
+    /// ```
+    /// use meshbox::{Document, Limits, PreviewOptions};
+    ///
+    /// let document = Document::parse(
+    ///     "palette p\n  t #6b4423\n  g #4f8a3a\ntree oak palette=p\n  trunk height=8 key=t\n  branch levels=1 count=3\n  leaves size=4 keys=g\n",
+    /// )?;
+    /// let variants = document.variants("oak", 9)?;
+    /// let names = variants.model_names();
+    /// let sheet = variants.preview_grid_with(&names, 3, &PreviewOptions::default(), &Limits::default())?;
+    /// assert!(sheet.width() > 3 * 64);
+    /// # Ok::<(), meshbox::Error>(())
+    /// ```
+    pub fn preview_grid_with(
+        &self,
+        names: &[&str],
+        columns: u32,
+        options: &PreviewOptions,
+        limits: &Limits,
+    ) -> Result<Image> {
+        let models = names
+            .iter()
+            .map(|&name| self.find(name))
+            .collect::<Result<Vec<_>>>()?;
+        preview::grid_sheet(self, &models, columns, options, limits)
     }
 
     fn find(&self, name: &str) -> Result<Entry> {

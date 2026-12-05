@@ -281,6 +281,107 @@ fn too_many(name: &str, limits: &Limits) -> Error {
     )
 }
 
+/// The row of the model `entry`: its box in units and its label.
+fn row(doc: &Document, entry: Entry) -> Row<'_> {
+    let model = doc.source(entry);
+    match model {
+        Source::Voxels(m) => Row {
+            min: [0.0; 3],
+            max: [m.size[0] as f32, m.size[2] as f32, m.size[1] as f32],
+            label: format!("{} {}x{}x{}", m.name, m.size[0], m.size[1], m.size[2]),
+            model,
+            entry,
+        },
+        Source::Shapes(m) => {
+            let (min, max) = m.bounds();
+            let label = format!(
+                "{} {}x{}x{}",
+                m.name,
+                extent(max[0] - min[0]),
+                extent(max[2] - min[2]),
+                extent(max[1] - min[1])
+            );
+            Row {
+                min,
+                max,
+                label,
+                model,
+                entry,
+            }
+        }
+        Source::Terrain(t) => {
+            let (min, max) = terrain::preview_box(t);
+            Row {
+                min,
+                max,
+                label: format!("{} {}x{}", t.name, t.size[0], t.size[1]),
+                model,
+                entry,
+            }
+        }
+    }
+}
+
+/// A model's faces, made once for all its views: a voxel model's rectangles, or the
+/// triangles of any other.
+enum Faces {
+    Quads(Vec<Quad>, Vec<Quad>),
+    Triangles(Vec<Tri>, Vec<Tri>),
+}
+
+fn faces(doc: &Document, row: &Row, limits: &Limits) -> Result<Faces> {
+    match row.model {
+        Source::Voxels(m) => {
+            let palette = &doc.palettes[m.palette];
+            let (opaque, clear, _) = quads(m, palette, limits.max_triangles / 2)
+                .ok_or_else(|| too_many(&m.name, limits))?;
+            Ok(Faces::Quads(opaque, clear))
+        }
+        Source::Shapes(_) | Source::Terrain(_) => {
+            let (opaque, clear) = model::triangles(doc, row.entry, limits.max_triangles)
+                .ok_or_else(|| too_many(row.model.name(), limits))?;
+            Ok(Faces::Triangles(opaque, clear))
+        }
+    }
+}
+
+/// One view of a row's faces.
+fn view(
+    doc: &Document,
+    row: &Row,
+    faces: &Faces,
+    frame: &Frame,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Image> {
+    let (opaque, clear) = match (row.model, faces) {
+        (Source::Voxels(m), Faces::Quads(o, c)) => {
+            let palette = &doc.palettes[m.palette];
+            (
+                quad_triangles(frame, o, palette),
+                quad_triangles(frame, c, palette),
+            )
+        }
+        (_, Faces::Triangles(o, c)) => (shape_triangles(frame, o), shape_triangles(frame, c)),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let mut image = render(frame, &opaque, &clear, limits)?;
+    if frame.view == View::Top && options.grid {
+        grid(&mut image, row.min, row.max, options.scale);
+    }
+    Ok(image)
+}
+
+fn check_scale(options: &PreviewOptions) -> Result<()> {
+    if !(1..=32).contains(&options.scale) {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            format!("A preview's scale is 1 to 32, not {}", options.scale),
+        ));
+    }
+    Ok(())
+}
+
 /// The preview sheet of `models`: a row per model, its name above four views.
 pub(crate) fn sheet(
     doc: &Document,
@@ -288,53 +389,11 @@ pub(crate) fn sheet(
     options: &PreviewOptions,
     limits: &Limits,
 ) -> Result<Image> {
-    if !(1..=32).contains(&options.scale) {
-        return Err(Error::new(
-            ErrorCode::InvalidArgument,
-            format!("A preview's scale is 1 to 32, not {}", options.scale),
-        ));
-    }
+    check_scale(options)?;
     let mut rows = Vec::new();
     let (mut width, mut height) = (2 * MARGIN, MARGIN);
-    let palettes = &doc.palettes;
     for &entry in models {
-        let model = doc.source(entry);
-        let row = match model {
-            Source::Voxels(m) => Row {
-                min: [0.0; 3],
-                max: [m.size[0] as f32, m.size[2] as f32, m.size[1] as f32],
-                label: format!("{} {}x{}x{}", m.name, m.size[0], m.size[1], m.size[2]),
-                model,
-                entry,
-            },
-            Source::Shapes(m) => {
-                let (min, max) = m.bounds();
-                let label = format!(
-                    "{} {}x{}x{}",
-                    m.name,
-                    extent(max[0] - min[0]),
-                    extent(max[2] - min[2]),
-                    extent(max[1] - min[1])
-                );
-                Row {
-                    min,
-                    max,
-                    label,
-                    model,
-                    entry,
-                }
-            }
-            Source::Terrain(t) => {
-                let (min, max) = terrain::preview_box(t);
-                Row {
-                    min,
-                    max,
-                    label: format!("{} {}x{}", t.name, t.size[0], t.size[1]),
-                    model,
-                    entry,
-                }
-            }
-        };
+        let row = row(doc, entry);
         let frames = VIEWS.map(|v| Frame::new(v, row.min, row.max, options.scale));
         // Each view is within the image limits before anything is drawn.
         for f in &frames {
@@ -362,42 +421,59 @@ pub(crate) fn sheet(
         label_font::draw(&mut sheet, MARGIN, y, &row.label, LABEL);
         let mut x = MARGIN;
         let top = y + label_font::HEIGHT + LABEL_GAP;
-        // The model's faces, made once for its four views.
-        let (voxel_quads, shape_tris) = match row.model {
-            Source::Voxels(m) => {
-                let palette = &palettes[m.palette];
-                let (opaque, clear, _) = quads(m, palette, limits.max_triangles / 2)
-                    .ok_or_else(|| too_many(&m.name, limits))?;
-                (Some((opaque, clear)), None)
-            }
-            Source::Shapes(_) | Source::Terrain(_) => {
-                let tris = model::triangles(doc, row.entry, limits.max_triangles)
-                    .ok_or_else(|| too_many(row.model.name(), limits))?;
-                (None, Some(tris))
-            }
-        };
+        let faces = faces(doc, &row, limits)?;
         for frame in &frames {
-            let (opaque, clear) = match (row.model, &voxel_quads, &shape_tris) {
-                (Source::Voxels(m), Some((o, c)), _) => {
-                    let palette = &palettes[m.palette];
-                    (
-                        quad_triangles(frame, o, palette),
-                        quad_triangles(frame, c, palette),
-                    )
-                }
-                (Source::Shapes(_) | Source::Terrain(_), _, Some((o, c))) => {
-                    (shape_triangles(frame, o), shape_triangles(frame, c))
-                }
-                _ => (Vec::new(), Vec::new()),
-            };
-            let mut view = render(frame, &opaque, &clear, limits)?;
-            if frame.view == View::Top && options.grid {
-                grid(&mut view, row.min, row.max, options.scale);
-            }
-            copy(&mut sheet, &view, x, top);
+            let image = view(doc, &row, &faces, frame, options, limits)?;
+            copy(&mut sheet, &image, x, top);
             x += frame.width + GAP;
         }
         y += row_height + ROW_GAP;
+    }
+    Ok(sheet)
+}
+
+/// A grid sheet of `models`, `columns` a row: each model's name above its 3/4 view,
+/// every cell as large as the largest.
+pub(crate) fn grid_sheet(
+    doc: &Document,
+    models: &[Entry],
+    columns: u32,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Image> {
+    check_scale(options)?;
+    let columns = columns.max(1);
+    let mut cells = Vec::new();
+    let (mut cell_w, mut cell_h) = (1u32, 1u32);
+    for &entry in models {
+        let row = row(doc, entry);
+        let frame = Frame::new(View::Iso, row.min, row.max, options.scale);
+        limits.check_image(frame.width, frame.height)?;
+        cell_w = cell_w.max(frame.width).max(label_font::width(&row.label));
+        cell_h = cell_h.max((label_font::HEIGHT + LABEL_GAP).saturating_add(frame.height));
+        cells.push((row, frame));
+    }
+    let count = cells.len() as u32;
+    let rows = count.div_ceil(columns);
+    let used = columns.min(count);
+    let width = (2 * MARGIN).saturating_add(
+        used.saturating_mul(cell_w)
+            .saturating_add(used.saturating_sub(1).saturating_mul(GAP)),
+    );
+    let height = (2 * MARGIN).saturating_add(
+        rows.saturating_mul(cell_h)
+            .saturating_add(rows.saturating_sub(1).saturating_mul(ROW_GAP)),
+    );
+    let mut sheet = Image::new_with(width, height, limits)?;
+    sheet.fill_rect(0, 0, width, height, BACKGROUND);
+    for (i, (row, frame)) in cells.into_iter().enumerate() {
+        let (c, r) = (i as u32 % columns, i as u32 / columns);
+        let x = MARGIN + c * (cell_w + GAP);
+        let y = MARGIN + r * (cell_h + ROW_GAP);
+        label_font::draw(&mut sheet, x, y, &row.label, LABEL);
+        let faces = faces(doc, &row, limits)?;
+        let image = view(doc, &row, &faces, &frame, options, limits)?;
+        copy(&mut sheet, &image, x, y + label_font::HEIGHT + LABEL_GAP);
     }
     Ok(sheet)
 }
