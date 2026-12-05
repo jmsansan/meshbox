@@ -413,8 +413,8 @@ each `cell=` meters wide (default 1).
   `0` to `9`, then `a` to `z` for 10 to 35, each times `step=` meters (default
   0.25). Its rows run from the back (-Z) to the front (+Z), as a voxel model's levels
   do. Without `heights`, the ground is flat at 0.
-- `paint` is a grid of `W` by `D` palette keys, one per cell. `key=K` paints the cells
-  without one, which is every cell when there is no `paint`; one of them is needed. A
+- `paint` is a grid of `W` by `D` palette keys, one per cell. Without it, `key=K`
+  paints every cell; a terrain needs one or the other. A
   cell's key is visible: `.` and fully transparent keys are errors. Translucent keys
   are drawn after the opaque ones, as in models.
 - `style=smooth` (the default) makes two triangles a cell with smooth normals, each
@@ -598,8 +598,8 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 
 - Procedural terrain, generators, animation and materials are planned (see the
   table above). Rotations are whole degrees.
-- Faces are flat colors from the palette texture; there are no smooth normals,
-  ambient occlusion or per-key materials yet.
+- Faces are colors from the palette texture; there is no ambient occlusion or
+  per-key material yet.
 - Greedy meshing is fast, not minimal, and leaves T-junctions where large and small
   rectangles meet; every corner is exact, so there are no cracks.
 - Previews are orthographic, with one fixed light.

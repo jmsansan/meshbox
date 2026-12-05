@@ -339,3 +339,56 @@ fn terrains_count_toward_the_limits() {
     };
     assert!(d.mesh_with("t", &limits).is_ok());
 }
+
+#[test]
+fn each_cell_takes_its_shorter_diagonal_in_exact_heights() {
+    // Heights whose differences tie in decimals but not in `f32`.
+    for rows in [["04", "13"], ["13", "04"], ["40", "31"], ["00", "00"]] {
+        let text = format!(
+            "terrain t 1x1 step=0.1 palette=p key=g style=flat\n  heights\n    {}\n    {}\n",
+            rows[0], rows[1]
+        );
+        let mesh = doc(&text).mesh("t").unwrap();
+        let tris = triangles(&mesh);
+        assert_eq!(tris.len(), 2);
+        let shared: Vec<[f32; 3]> = tris[0]
+            .iter()
+            .copied()
+            .filter(|c| tris[1].contains(c))
+            .collect();
+        assert_eq!(shared.len(), 2);
+        let other: Vec<[f32; 3]> = tris
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|c| !shared.contains(c))
+            .collect();
+        let length = |a: [f32; 3], b: [f32; 3]| -> f64 {
+            (0..3)
+                .map(|i| (f64::from(a[i]) - f64::from(b[i])).powi(2))
+                .sum()
+        };
+        let (taken, left) = (length(shared[0], shared[1]), length(other[0], other[1]));
+        assert!(taken <= left, "{rows:?}: {taken} > {left}");
+        if taken == left {
+            // A tie takes the back left to front right diagonal.
+            assert!(shared.iter().any(|c| c[0] < 0.0 && c[2] < 0.0), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn the_triangle_limit_counts_exactly_what_is_meshed() {
+    // A skirt too shallow to show at this height has no area: its walls are left out,
+    // and do not count.
+    let text = format!(
+        "{PALETTE}terrain t 1x1 step=1024 skirt=1/65536 palette=p key=g\n  heights\n    zz\n    zz\n"
+    );
+    let limits = meshbox::Limits {
+        max_triangles: 2,
+        ..meshbox::Limits::default()
+    };
+    let d = Document::parse_with(&text, &limits).unwrap();
+    assert_eq!(d.mesh_with("t", &limits).unwrap().stats().triangles, 2);
+    assert!(d.preview_with(&PreviewOptions::default(), &limits).is_ok());
+}

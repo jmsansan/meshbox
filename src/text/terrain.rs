@@ -299,14 +299,12 @@ impl<'a> Parser<'a, '_> {
                 },
                 None => None,
             };
-            let mut cells = vec![fill.unwrap_or(0); w * d];
+            // Keys are checked before anything is allocated.
             if let Some(rows) = &def.paint {
-                for &(z, row) in rows {
+                for &(_, row) in rows {
                     for (x, key) in row.text.chars().enumerate() {
-                        match slot(key, row.at(x), &mut self.errors) {
-                            Some(s) if x < w && z < d => cells[z * w + x] = s,
-                            Some(_) => {}
-                            None => ok = false,
+                        if slot(key, row.at(x), &mut self.errors).is_none() {
+                            ok = false;
                         }
                     }
                 }
@@ -332,6 +330,16 @@ impl<'a> Parser<'a, '_> {
                 continue;
             }
             self.voxels = total;
+            let mut cells = vec![fill.unwrap_or(0); w * d];
+            if let Some(rows) = &def.paint {
+                for &(z, row) in rows.iter().filter(|(z, _)| *z < d) {
+                    for (x, key) in row.text.chars().take(w).enumerate() {
+                        if let Some(k) = palette.keys.iter().position(|&(k, _)| k == key) {
+                            cells[z * w + x] = k as u16;
+                        }
+                    }
+                }
+            }
             let mut heights = vec![0.0f32; (w + 1) * (d + 1)];
             if let Some(rows) = &def.heights {
                 for &(z, row) in rows {

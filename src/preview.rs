@@ -344,10 +344,10 @@ pub(crate) fn sheet(
             .iter()
             .fold(GAP * 3, |sum, f| sum.saturating_add(f.width));
         let row_width = views_width.max(label_font::width(&row.label));
-        let row_height =
-            label_font::HEIGHT + LABEL_GAP + frames.iter().map(|f| f.height).max().unwrap_or(1);
+        let row_height = (label_font::HEIGHT + LABEL_GAP)
+            .saturating_add(frames.iter().map(|f| f.height).max().unwrap_or(1));
         width = width.max(row_width.saturating_add(2 * MARGIN));
-        height = height.saturating_add(row_height + ROW_GAP);
+        height = height.saturating_add(row_height.saturating_add(ROW_GAP));
         rows.push((row, frames, row_height));
     }
     let height = if rows.is_empty() {
