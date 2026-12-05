@@ -19,6 +19,13 @@
   under 200 ms in release.
   Terrain edits walk at most 16 times `max_voxels` corners in a document, octaves
   counted.
+- Terrain painting (#26): `rule key=K` by `slope>D`, `slope<D`, `height>H` and
+  `height<H`; `path key=K width=W points=X,Z ...`; `water level=H key=K`, a flat
+  square over each cell below the level, last in the mesh (`Mesh::water_indices`)
+  with a glb material of its own, `water`; and `borders dither=bayer2|bayer4`, cells
+  at a border split into squares colored by an ordered dither. `Terrain::water`,
+  `Terrain::dither` and `Terrain::is_under_water`. `meshbox.json` lists the `water`
+  material.
 
 ## 0.2.0 (2026-12-01)
 

@@ -6,7 +6,8 @@
 /// Positions are in meters, relative to the model's origin. UVs point into the
 /// document's [`PaletteTexture`](crate::PaletteTexture). The triangles before
 /// [`Mesh::translucent_start`] are opaque; the rest have translucent colors and are
-/// drawn with blending, after the opaque ones.
+/// drawn with blending, after the opaque ones, a terrain's water last
+/// ([`Mesh::water_indices`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     /// Vertex positions in meters.
@@ -19,6 +20,9 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// Where the translucent triangles start in [`Mesh::indices`].
     pub translucent_start: usize,
+    /// How many indices at the end are a terrain's water (#26), drawn with a material
+    /// of its own: see [`Mesh::water_indices`].
+    pub(crate) water: usize,
     pub(crate) naive_triangles: u64,
 }
 
@@ -102,9 +106,16 @@ impl Mesh {
         &self.indices[..self.translucent_start]
     }
 
-    /// The translucent triangles' indices.
+    /// The translucent triangles' indices, a terrain's water aside.
     pub fn translucent_indices(&self) -> &[u32] {
-        &self.indices[self.translucent_start..]
+        &self.indices[self.translucent_start..self.indices.len() - self.water]
+    }
+
+    /// The indices of a terrain's water, the last triangles: drawn after the
+    /// translucent ones, with a material of their own. Empty but for a terrain with
+    /// water.
+    pub fn water_indices(&self) -> &[u32] {
+        &self.indices[self.indices.len() - self.water..]
     }
 
     /// Every vertex attribute and index as little-endian bytes, in a fixed order:
@@ -124,6 +135,10 @@ impl Mesh {
             out.extend(i.to_le_bytes());
         }
         out.extend((self.translucent_start as u64).to_le_bytes());
+        // Only a mesh with water says so, so that other meshes keep their bytes.
+        if self.water > 0 {
+            out.extend((self.water as u64).to_le_bytes());
+        }
         out
     }
 }

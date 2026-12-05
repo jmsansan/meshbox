@@ -47,7 +47,8 @@ recolored into a palette derived from the first.
 | Solids from 2D grids: extrude and lathe | Available |
 | Heightmap terrain from a text grid: smooth, flat or terraced | Available |
 | Procedural heights: seeded noise and edits | Available |
-| Terrain painting rules and chunks for physics | Planned (0.3) |
+| Terrain painting: rules, paths, water and dithered borders | Available |
+| Terrain chunks and heights for physics | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
@@ -460,6 +461,47 @@ them, and adds its heights where it is written.
 
 Edits walk every corner of their terrain, each octave of noise once: in a document,
 at most 16 times `max_voxels` corners in all.
+
+```meshbox
+palette field
+  g #6aa84f
+  G #93c47d
+  d #8b5a2b
+  s #d9c48f
+  w #3d85c6b0
+
+terrain meadow 32x32 palette=field key=g
+  noise   cell=8 octaves=3 seed=7 range=0..3
+  lower   at=22,22 radius=6 by=2.5
+  rule    key=G height>2
+  rule    key=d slope>35
+  path    key=s width=2 points=2,30 10,20 16,16 26,6
+  water   level=0.6 key=w
+  borders dither=bayer4
+```
+
+Cells are painted in order: the `paint` grid or `key=`, then each `rule` and each
+`path` in the order written, on the heights the edits made.
+
+- `rule key=K [slope>D|slope<D] [height>H|height<H]` paints the cells that meet every
+  condition given: a cell's slope, in whole degrees from 0 to 89, is that of the mean
+  of its edges' rises along X and Z, and its height the mean of its corners, in
+  meters. Comparisons are strict.
+- `path key=K [width=W] points=X,Z X,Z ...` paints the cells whose centers lie within
+  `W / 2` cells (default width 1) of the line through the centers of the cells named,
+  up to 4096 points.
+- `water level=H key=K` adds a flat square at `H` meters over each cell whose lowest
+  corner is below it, so its shore follows the cells' edges. Its triangles come last
+  in the mesh (`Mesh::water_indices`), and a glb draws them with a material of their
+  own, `water`, blended.
+- `borders dither=bayer2|bayer4` splits each cell that meets a cell of another key,
+  looking back, left, right then front, into 2 × 2 or 4 × 4 squares on its surface,
+  colored by an ordered (Bayer) dither between the two keys: half the squares along
+  the border take the neighbor's key, fewer further in, as pixel art dithers its
+  transitions. Off by default.
+
+Rules and paths walk every cell, a path once a segment, and count with the edits
+toward the bound on their work.
 
 A terrain is a model: it shares their names, and it exports, previews and appears in
 `meshbox.json` as they do, its origin the middle of the grid at height 0. No model can

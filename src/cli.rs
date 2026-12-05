@@ -690,8 +690,11 @@ fn model_json(
     if mesh.translucent_start > 0 {
         materials.push("\"opaque\"");
     }
-    if mesh.translucent_start < mesh.indices.len() {
+    if !mesh.translucent_indices().is_empty() {
         materials.push("\"translucent\"");
+    }
+    if !mesh.water_indices().is_empty() {
+        materials.push("\"water\"");
     }
     let _ = write!(
         out,
