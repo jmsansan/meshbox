@@ -88,9 +88,11 @@ pub struct Terrain {
 /// along X, 1 (the heights are in meters already), and the depth along Z.
 ///
 /// That is the order and orientation of Rapier's `HeightField`, whose matrix has a
-/// row per Z and a column per X and whose scale is the field's whole size: in Rapier,
+/// row per Z and a column per X and whose scale is the field's whole size. With a
+/// Rapier whose Parry takes an nalgebra matrix (Parry 0.25 and earlier),
 /// `HeightField::new(DMatrix::from_row_slice(rows, columns, &heights), scale.into())`
-/// stands where the mesh does. The height field splits every cell along one
+/// stands where the mesh does; later Parry versions take the same rows and columns
+/// in their own matrix type. The height field splits every cell along one
 /// diagonal, the mesh along its shorter, so the two agree at the corners; a terraced
 /// terrain's height field is the smooth surface through its corners.
 ///
@@ -794,8 +796,10 @@ pub(crate) fn mesh(
 /// The chunk of a face in grid space: that of its centroid, within the grid.
 fn chunk_of(face: &Face, side: u32, count: [u32; 2]) -> usize {
     let at = |axis: usize, n: u32| {
-        let mean = (face.corners[0][axis] + face.corners[1][axis] + face.corners[2][axis]) / 3.0;
-        ((mean.max(0.0) / side as f32) as u32).min(n - 1)
+        // In f64, so that a centroid near a chunk edge far from the origin does not
+        // round onto it.
+        let sum: f64 = face.corners.iter().map(|c| f64::from(c[axis])).sum();
+        ((sum / 3.0).max(0.0) / f64::from(side)).min(f64::from(n - 1)) as u32
     };
     (at(2, count[1]) * count[0] + at(0, count[0])) as usize
 }
@@ -874,8 +878,9 @@ fn layout(
         }
         for (&c, &n) in face.corners.iter().zip(&face.normals) {
             mesh.indices.push(mesh.positions.len() as u32);
-            mesh.positions.push(terrain.position(c));
-            mesh.normals.push(n);
+            // Without -0, which welding takes for 0: equal bytes in every chunk.
+            mesh.positions.push(terrain.position(c).map(|v| v + 0.0));
+            mesh.normals.push(n.map(|v| v + 0.0));
             mesh.uvs.push(uvs[face.key as usize]);
         }
     }

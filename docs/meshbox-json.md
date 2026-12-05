@@ -26,7 +26,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | `unit` | number | The side of one unit, in meters: a terrain's cell. |
 | `bounds` | object, or `null` | `min` and `max`, each `[x, y, z]` in meters from the origin, around every vertex of the model's mesh; `null` for an empty mesh. |
 | `triangles` | integer | Triangles in the model's mesh, the models it uses included. |
-| `vertices` | integer | Vertices in that mesh, after equal ones are welded. |
+| `vertices` | integer | Vertices in that mesh, after equal ones are welded; a chunked terrain's glb welds each chunk apart, so its chunks may hold a few more in all. |
 | `materials` | array of strings | The glb's materials, in order: `"opaque"` when the mesh has opaque triangles, `"translucent"` when it has translucent ones, `"water"` when a terrain has water over at least one cell. |
 | `nodes` | array of nodes | The glb's nodes for a model that uses others, its own first, and for a terrain split into chunks (`chunk=`), its own node without a mesh and a child `NAME_cX_cZ` for each chunk; empty for a model with one node. |
 | `heights` | object, or `null` | A terrain's height grid, for a physics engine; `null` for any other model. |
@@ -37,7 +37,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | --- | --- | --- |
 | `name` | string | The part's name; for the first node, the model's. |
 | `model` | string | The model the node stands for. The node draws that model's own mesh, without the models it uses (they are its children); a model with no triangles of its own, as one made of uses only, gives a node without a mesh. A terrain's chunk nodes stand for the terrain and draw one chunk each. |
-| `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node. |
+| `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node and for a terrain's chunks, which sit where the terrain does. |
 | `children` | array of integers | The indices of its children in `nodes`. |
 
 ## Heights

@@ -233,7 +233,7 @@ fn terrains_mesh_the_same_bytes_every_time() {
     for b in mesh.to_bytes() {
         hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
     }
-    assert_eq!(hash, 0x5026_f610_4413_30a6, "{hash:#x}");
+    assert_eq!(hash, 0xf87c_95cc_29ee_0fa6, "{hash:#x}");
 }
 
 #[test]
@@ -614,4 +614,35 @@ fn chunk_and_terrain_limits() {
         ))
         .is_ok()
     );
+}
+
+#[test]
+fn a_planar_slope_keeps_equal_normal_bytes_across_chunks() {
+    // A flat-shaded slope along X: normals with a zero Z, which must not be -0 in one
+    // chunk and 0 in the other.
+    let text = format!(
+        "{PALETTE}terrain t 2x1 style=flat chunk=1 palette=p key=g\n  heights\n    210\n    210\n"
+    );
+    let d = Document::parse(&text).unwrap();
+    let export = d.export().unwrap();
+    let chunks = export.chunks("t");
+    assert_eq!(chunks.len(), 2);
+    let on = |m: &meshbox::Mesh| -> Vec<[u32; 6]> {
+        let mut v: Vec<[u32; 6]> = m
+            .positions
+            .iter()
+            .zip(&m.normals)
+            .filter(|(p, _)| p[0] == 0.0)
+            .map(|(p, n)| {
+                let (p, n) = (p.map(f32::to_bits), n.map(f32::to_bits));
+                [p[0], p[1], p[2], n[0], n[1], n[2]]
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let (a, b) = (on(chunks[0].1), on(chunks[1].1));
+    assert_eq!(a.len(), 2);
+    assert_eq!(a, b);
 }
