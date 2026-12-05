@@ -715,6 +715,7 @@ impl<'a> Parser<'a, '_> {
     /// are built on, and then each model after those. Returns the voxel models and the
     /// models of primitives kept, each kind in definition order, and every model kept
     /// in definition order.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_models(
         &mut self,
         index: &HashMap<&str, usize>,
@@ -723,16 +724,31 @@ impl<'a> Parser<'a, '_> {
         repeated: &HashSet<Def>,
         mut voxel_models: Vec<Option<VoxelModel>>,
         grids: &HashMap<&str, Option<Grid>>,
+        terrains: &[bool],
     ) -> (Vec<VoxelModel>, Vec<ShapeModel>, Vec<Entry>) {
         // Every definition is a node, numbered in definition order.
         let order = self.order.clone();
         let count = order.len();
         let mut by_name: HashMap<&str, usize> = HashMap::new();
         for (n, &def) in order.iter().enumerate() {
-            if !repeated.contains(&def) {
+            if !repeated.contains(&def) && !matches!(def, Def::Terrain(_)) {
                 by_name.insert(self.def_name(def).text, n);
             }
         }
+        // Terrains share the names of models, but no model is built on one.
+        let terrain_names: HashSet<&str> = order
+            .iter()
+            .filter(|d| matches!(d, Def::Terrain(_)) && !repeated.contains(d))
+            .map(|&d| self.def_name(d).text)
+            .collect();
+        let unknown = |token: Token, what: &str| {
+            let message = if terrain_names.contains(token.text) {
+                format!("`{}` is a terrain, which a model cannot {what}", token.text)
+            } else {
+                format!("Unknown model `{}`", token.text)
+            };
+            token.error(ErrorCode::UnknownName, message)
+        };
         let mut palette_of = vec![0usize; count];
         let mut edges: Vec<Vec<Edge<'a>>> = vec![Vec::new(); count];
         let mut ok = vec![false; count];
@@ -763,10 +779,7 @@ impl<'a> Parser<'a, '_> {
                         },
                         (false, Some(&j)) => edges[n].push((j, def.source, false)),
                         (false, None) => {
-                            self.errors.push(def.source.error(
-                                ErrorCode::UnknownName,
-                                format!("Unknown model `{}`", def.source.text),
-                            ));
+                            self.errors.push(unknown(def.source, "derive from"));
                             good = false;
                         }
                     }
@@ -787,6 +800,7 @@ impl<'a> Parser<'a, '_> {
                     ok[n] = good;
                     continue;
                 }
+                Def::Terrain(_) => continue,
                 Def::Shapes(d) => d,
             };
             let def = &self.shape_models[d];
@@ -846,10 +860,7 @@ impl<'a> Parser<'a, '_> {
                 if let What::Use { model, .. } = &part.what {
                     match by_name.get(model.text) {
                         None => {
-                            self.errors.push(model.error(
-                                ErrorCode::UnknownName,
-                                format!("Unknown model `{}`", model.text),
-                            ));
+                            self.errors.push(unknown(*model, "use"));
                             good = false;
                         }
                         Some(&j) => edges[n].push((j, *model, true)),
@@ -940,6 +951,7 @@ impl<'a> Parser<'a, '_> {
             }
             built[n] = match order[n] {
                 Def::Voxels(i) => voxel_models[i].take().map_or(Built::Failed, Built::Voxels),
+                Def::Terrain(_) => Built::Failed,
                 Def::Shapes(d) => {
                     let m = self.build_shape_model(d, &edges[n], palette_of[n], palettes, &built);
                     // Scales nested deep enough leave `f32`: such a model is refused here,
@@ -1012,6 +1024,16 @@ impl<'a> Parser<'a, '_> {
                 Built::Shapes(m) => {
                     entry_of[n] = Some(Entry::Shapes(shapes.len()));
                     shapes.push(m);
+                }
+            }
+        }
+        // Terrains take their places among the models, numbered apart.
+        let mut kept_terrains = 0;
+        for (n, def) in order.iter().enumerate() {
+            if let Def::Terrain(i) = *def {
+                if terrains[i] {
+                    entry_of[n] = Some(Entry::Terrain(kept_terrains));
+                    kept_terrains += 1;
                 }
             }
         }
@@ -1116,7 +1138,7 @@ impl<'a> Parser<'a, '_> {
         // The box around a model this one uses, in this one's units.
         let used_box = |u: &Use| -> ([f32; 3], [f32; 3]) {
             let node = match u.model {
-                Entry::Shapes(n) | Entry::Voxels(n) => n,
+                Entry::Shapes(n) | Entry::Voxels(n) | Entry::Terrain(n) => n,
             };
             let (inner, origin, unit) = match &built[node] {
                 Built::Voxels(m) => {

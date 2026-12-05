@@ -13,6 +13,7 @@ use crate::mesh::Mesh;
 use crate::mesher;
 use crate::palette::PaletteTexture;
 use crate::primitive::{self, ShapeModel, Use};
+use crate::terrain;
 use crate::transform::Transform;
 use crate::{Color, Error, ErrorCode, Limits, Result};
 
@@ -23,7 +24,7 @@ pub(crate) const MAX_NODES: usize = 65536;
 fn uses(doc: &Document, e: Entry) -> &[Use] {
     match e {
         Entry::Shapes(i) => &doc.shape_models[i].uses,
-        Entry::Voxels(_) => &[],
+        Entry::Voxels(_) | Entry::Terrain(_) => &[],
     }
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn build(
         let own = match doc.source(e) {
             Source::Voxels(m) => mesher::mesh(m, &doc.palettes, texture, limits, vertices)?,
             Source::Shapes(m) => primitive::mesh(m, &doc.palettes, texture, limits, vertices)?,
+            Source::Terrain(t) => terrain::mesh(t, texture, limits, vertices)?,
         };
         if let Source::Shapes(m) = doc.source(e) {
             if whole && !m.uses.is_empty() {
@@ -289,6 +291,7 @@ impl Graph {
             let (origin, unit) = match doc.source(e) {
                 Source::Voxels(m) => (m.origin, m.unit),
                 Source::Shapes(m) => (m.origin, m.unit),
+                Source::Terrain(t) => (t.origin(), t.cell),
             };
             models.insert(
                 e,
@@ -424,6 +427,7 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
                 let (origin, unit) = match doc.source(u.model) {
                     Source::Voxels(v) => (v.origin, v.unit),
                     Source::Shapes(s) => (s.origin, s.unit),
+                    Source::Terrain(t) => (t.origin(), t.cell),
                 };
                 let k = unit / m.unit;
                 let moved = |t: &Tri| {
@@ -514,6 +518,7 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
             };
             (lit(o), lit(c))
         }
+        Source::Terrain(t) => terrain::triangles(t, max)?,
     })
 }
 

@@ -3,6 +3,7 @@ use crate::model::{self, Built};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
+use crate::terrain::Terrain;
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
 
@@ -22,6 +23,7 @@ pub struct Document {
     pub(crate) palettes: Vec<Palette>,
     pub(crate) models: Vec<VoxelModel>,
     pub(crate) shape_models: Vec<ShapeModel>,
+    pub(crate) terrains: Vec<Terrain>,
     /// Every model, of voxels or of primitives, in definition order.
     pub(crate) order: Vec<Entry>,
 }
@@ -31,6 +33,7 @@ pub struct Document {
 pub(crate) enum Entry {
     Voxels(usize),
     Shapes(usize),
+    Terrain(usize),
 }
 
 /// A model of either kind.
@@ -38,6 +41,7 @@ pub(crate) enum Entry {
 pub(crate) enum Source<'a> {
     Voxels(&'a VoxelModel),
     Shapes(&'a ShapeModel),
+    Terrain(&'a Terrain),
 }
 
 impl<'a> Source<'a> {
@@ -45,6 +49,7 @@ impl<'a> Source<'a> {
         match self {
             Source::Voxels(m) => &m.name,
             Source::Shapes(m) => &m.name,
+            Source::Terrain(m) => &m.name,
         }
     }
 }
@@ -133,7 +138,17 @@ impl Document {
         self.shape_models.iter().find(|m| m.name == name)
     }
 
-    /// The names of every model, of voxels or of primitives, in definition order:
+    /// The terrains, in definition order.
+    pub fn terrains(&self) -> &[Terrain] {
+        &self.terrains
+    }
+
+    /// The terrain named `name`.
+    pub fn terrain(&self, name: &str) -> Option<&Terrain> {
+        self.terrains.iter().find(|t| t.name == name)
+    }
+
+    /// The names of every model, of voxels, of primitives or a terrain, in definition order:
     /// the order [`Document::export`] and [`Document::preview`] use.
     pub fn model_names(&self) -> Vec<&str> {
         self.sources().map(|s| s.name()).collect::<Vec<_>>()
@@ -147,6 +162,7 @@ impl Document {
         match e {
             Entry::Voxels(i) => Source::Voxels(&self.models[i]),
             Entry::Shapes(i) => Source::Shapes(&self.shape_models[i]),
+            Entry::Terrain(i) => Source::Terrain(&self.terrains[i]),
         }
     }
 

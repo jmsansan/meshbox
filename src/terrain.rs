@@ -1,0 +1,563 @@
+//! Heightmap terrain (#24): a grid of heights at the corners of square cells, each
+//! cell painted with a palette key, meshed smooth, flat or terraced.
+//!
+//! Every step here is plain `f32` arithmetic in a fixed order, with no platform math
+//! function but the square root, which IEEE 754 rounds exactly: a terrain gives the
+//! same bytes on every platform.
+
+use crate::mesh::Mesh;
+use crate::model::Tri;
+use crate::palette::PaletteTexture;
+use crate::{Color, Error, ErrorCode, Limits, Result};
+
+/// How a terrain's cells are meshed.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum TerrainStyle {
+    /// Two triangles a cell with smooth normals: gentle hills. The default.
+    Smooth,
+    /// Two triangles a cell, each with its own flat normal: a low-poly look.
+    Flat,
+    /// Each cell a flat top at the height of its highest corner, with vertical sides
+    /// where neighbors differ: a voxel-like look.
+    Terraced,
+}
+
+impl TerrainStyle {
+    /// The style's name in the text format: `smooth`, `flat` or `terraced`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TerrainStyle::Smooth => "smooth",
+            TerrainStyle::Flat => "flat",
+            TerrainStyle::Terraced => "terraced",
+        }
+    }
+}
+
+/// A heightmap terrain: `width` × `depth` square cells, a height at each of the
+/// `(width + 1)` × `(depth + 1)` corners, and a palette key for each cell.
+///
+/// Cells run along X (the text's columns) and Z (its rows, from the back, -Z, to the
+/// front, +Z), as a voxel model's levels do. The mesh is centered: its origin is the
+/// middle of the grid at height 0.
+///
+/// ```
+/// let document = meshbox::Document::parse(
+///     "palette p\n  g #4f8a3a\nterrain hill 2x2 palette=p key=g\n  heights\n    000\n    010\n    000\n",
+/// )?;
+/// let hill = document.terrain("hill").unwrap();
+/// assert_eq!(hill.size(), [2, 2]);
+/// assert_eq!(hill.height(1, 1), Some(0.25));
+/// assert_eq!(hill.key(0, 1), Some('g'));
+/// # Ok::<(), meshbox::Error>(())
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terrain {
+    pub(crate) name: String,
+    /// `[width, depth]` in cells.
+    pub(crate) size: [u32; 2],
+    pub(crate) palette: usize,
+    /// The side of a cell in meters.
+    pub(crate) cell: f32,
+    pub(crate) style: TerrainStyle,
+    /// How far the skirt reaches below the lowest height, in meters.
+    pub(crate) skirt: Option<f32>,
+    /// A height in meters at each corner, `x` fastest, rows from the back.
+    pub(crate) heights: Vec<f32>,
+    /// Each cell's key, as an index into `keys`, `x` fastest, rows from the back.
+    pub(crate) cells: Vec<u16>,
+    /// The palette's keys and colors, copied so that a terrain answers alone.
+    pub(crate) keys: Vec<(char, Color)>,
+}
+
+impl Terrain {
+    /// The terrain's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// `[width, depth]` in cells: along X and Z.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+    /// The side of one cell in meters. By default 1.
+    pub fn cell(&self) -> f32 {
+        self.cell
+    }
+    /// How the terrain is meshed.
+    pub fn style(&self) -> TerrainStyle {
+        self.style
+    }
+    /// How far the skirt hangs below the lowest height, in meters, if it has one.
+    pub fn skirt(&self) -> Option<f32> {
+        self.skirt
+    }
+    /// The terrain's pivot in cells, `[x, y, z]`: the middle of the grid, at height 0.
+    pub fn origin(&self) -> [f32; 3] {
+        [self.size[0] as f32 / 2.0, 0.0, self.size[1] as f32 / 2.0]
+    }
+    /// The index of the terrain's palette in
+    /// [`Document::palettes`](crate::Document::palettes).
+    pub fn palette_index(&self) -> usize {
+        self.palette
+    }
+    /// The height in meters of the corner `(x, z)`, `x` from 0 to `width` and `z`
+    /// from 0 (the back) to `depth`; `None` outside the grid.
+    pub fn height(&self, x: u32, z: u32) -> Option<f32> {
+        let [w, d] = self.size;
+        (x <= w && z <= d).then(|| self.h(x as usize, z as usize))
+    }
+    /// The key of the cell `(x, z)`, `None` outside the grid.
+    pub fn key(&self, x: u32, z: u32) -> Option<char> {
+        let [w, d] = self.size;
+        (x < w && z < d).then(|| self.keys[self.cell_key(x as usize, z as usize) as usize].0)
+    }
+
+    fn h(&self, x: usize, z: usize) -> f32 {
+        self.heights[z * (self.size[0] as usize + 1) + x]
+    }
+
+    fn cell_key(&self, x: usize, z: usize) -> u16 {
+        self.cells[z * self.size[0] as usize + x]
+    }
+
+    /// A terraced cell's height: its highest corner.
+    fn top(&self, x: usize, z: usize) -> f32 {
+        self.h(x, z)
+            .max(self.h(x + 1, z))
+            .max(self.h(x, z + 1))
+            .max(self.h(x + 1, z + 1))
+    }
+
+    /// The smooth normal at the corner `(x, z)`, from the slopes to its neighbors on
+    /// each side, or to the one neighbor at an edge.
+    fn corner_normal(&self, x: usize, z: usize) -> [f32; 3] {
+        let [w, d] = self.size.map(|s| s as usize);
+        let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w));
+        let (z0, z1) = (z.saturating_sub(1), (z + 1).min(d));
+        let dx = (self.h(x1, z) - self.h(x0, z)) / ((x1 - x0) as f32 * self.cell);
+        let dz = (self.h(x, z1) - self.h(x, z0)) / ((z1 - z0) as f32 * self.cell);
+        normalize([-dx, 1.0, -dz])
+    }
+
+    /// Whether the cell's diagonal runs from its back left corner to its front right
+    /// one: the shorter diagonal, that one on a tie.
+    fn main_diagonal(&self, x: usize, z: usize) -> bool {
+        // In `f64`, where the difference of two `f32` heights is exact.
+        let h = |x, z| f64::from(self.h(x, z));
+        let a = (h(x + 1, z + 1) - h(x, z)).abs();
+        let b = (h(x + 1, z) - h(x, z + 1)).abs();
+        a <= b
+    }
+
+    /// How many triangles the terrain meshes to, counted without keeping any.
+    pub(crate) fn triangle_count(&self) -> u64 {
+        let mut count = 0u64;
+        self.each_face(&mut |_| count += 1);
+        count
+    }
+
+    /// The lowest ground: the lowest corner, or the lowest terraced top.
+    fn lowest(&self) -> f32 {
+        let [w, d] = self.size.map(|s| s as usize);
+        let mut lowest = f32::INFINITY;
+        if self.style == TerrainStyle::Terraced {
+            for z in 0..d {
+                for x in 0..w {
+                    lowest = lowest.min(self.top(x, z));
+                }
+            }
+        } else {
+            lowest = self.heights.iter().fold(lowest, |l, &h| l.min(h));
+        }
+        lowest
+    }
+
+    /// The box around the terrain in grid space, `(min, max)`, found from its heights
+    /// without meshing it.
+    pub(crate) fn extent(&self) -> ([f32; 3], [f32; 3]) {
+        let low = match self.skirt {
+            Some(depth) => self.lowest() - depth,
+            None => self.lowest(),
+        };
+        let high = self
+            .heights
+            .iter()
+            .fold(f32::NEG_INFINITY, |m, &h| m.max(h));
+        let [w, d] = self.size.map(|s| s as f32);
+        ([0.0, low, 0.0], [w, high, d])
+    }
+
+    /// The terrain's triangles, opaque then translucent, in grid space: X and Z in
+    /// cells from the back left corner, Y in meters.
+    pub(crate) fn faces(&self) -> (Vec<Face>, Vec<Face>) {
+        let (mut opaque, mut clear) = (Vec::new(), Vec::new());
+        self.each_face(&mut |f| {
+            if self.keys[f.key as usize].1.a == 255 {
+                opaque.push(f);
+            } else {
+                clear.push(f);
+            }
+        });
+        (opaque, clear)
+    }
+
+    /// Each triangle of the terrain in a fixed order: the cells' tops row by row, a
+    /// terraced terrain's steps, then the skirt.
+    fn each_face(&self, out: &mut dyn FnMut(Face)) {
+        let [w, d] = self.size.map(|s| s as usize);
+        for z in 0..d {
+            for x in 0..w {
+                self.cell_faces(x, z, out);
+            }
+        }
+        if self.style == TerrainStyle::Terraced {
+            for z in 0..d {
+                for x in 0..w {
+                    if x + 1 < w {
+                        self.step_wall(x, z, true, out);
+                    }
+                    if z + 1 < d {
+                        self.step_wall(x, z, false, out);
+                    }
+                }
+            }
+        }
+        if let Some(depth) = self.skirt {
+            self.skirt_walls(depth, out);
+        }
+    }
+
+    fn cell_faces(&self, x: usize, z: usize, out: &mut dyn FnMut(Face)) {
+        let key = self.cell_key(x, z);
+        let (xf, zf) = (x as f32, z as f32);
+        if self.style == TerrainStyle::Terraced {
+            let y = self.top(x, z);
+            let p = |dx: f32, dz: f32| [xf + dx, y, zf + dz];
+            let up = [0.0, 1.0, 0.0];
+            for corners in [
+                [p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0)],
+                [p(0.0, 0.0), p(1.0, 1.0), p(1.0, 0.0)],
+            ] {
+                out(Face {
+                    corners,
+                    normals: [up; 3],
+                    normal: up,
+                    key,
+                });
+            }
+            return;
+        }
+        // Corners as (dx, dz): back left, front left, front right, back right.
+        let tris: [[(usize, usize); 3]; 2] = if self.main_diagonal(x, z) {
+            [[(0, 0), (0, 1), (1, 1)], [(0, 0), (1, 1), (1, 0)]]
+        } else {
+            [[(0, 0), (0, 1), (1, 0)], [(1, 0), (0, 1), (1, 1)]]
+        };
+        for t in tris {
+            let corners =
+                t.map(|(dx, dz)| [(x + dx) as f32, self.h(x + dx, z + dz), (z + dz) as f32]);
+            let normal = self.face_normal(corners);
+            let normals = match self.style {
+                TerrainStyle::Smooth => t.map(|(dx, dz)| self.corner_normal(x + dx, z + dz)),
+                _ => [normal; 3],
+            };
+            out(Face {
+                corners,
+                normals,
+                normal,
+                key,
+            });
+        }
+    }
+
+    /// The unit normal of a triangle in grid space, measured in meters.
+    fn face_normal(&self, c: [[f32; 3]; 3]) -> [f32; 3] {
+        let m = |p: [f32; 3]| [p[0] * self.cell, p[1], p[2] * self.cell];
+        let [a, b, e] = c.map(m);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [e[0] - a[0], e[1] - a[1], e[2] - a[2]];
+        normalize([
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ])
+    }
+
+    /// The vertical side between a terraced cell and its neighbor along X (`along_x`)
+    /// or Z, when their heights differ: it faces the lower cell, in the higher one's
+    /// key.
+    fn step_wall(&self, x: usize, z: usize, along_x: bool, out: &mut dyn FnMut(Face)) {
+        let (nx, nz) = if along_x { (x + 1, z) } else { (x, z + 1) };
+        let (a, b) = (self.top(x, z), self.top(nx, nz));
+        if a == b {
+            return;
+        }
+        let key = if a > b {
+            self.cell_key(x, z)
+        } else {
+            self.cell_key(nx, nz)
+        };
+        let (low, high) = (a.min(b), a.max(b));
+        // The wall faces +X or +Z when the first cell is the higher one.
+        let facing = if along_x {
+            if a > b { Facing::PosX } else { Facing::NegX }
+        } else if a > b {
+            Facing::PosZ
+        } else {
+            Facing::NegZ
+        };
+        let at = if along_x { nx as f32 } else { nz as f32 };
+        let from = if along_x { z as f32 } else { x as f32 };
+        wall(facing, at, from, from + 1.0, [high, high], low, key, out);
+    }
+
+    /// The skirt: a wall down from every edge of the grid to `depth` meters below its
+    /// lowest height, in the key of the cell at that edge.
+    fn skirt_walls(&self, depth: f32, out: &mut dyn FnMut(Face)) {
+        let [w, d] = self.size.map(|s| s as usize);
+        let terraced = self.style == TerrainStyle::Terraced;
+        let floor = self.lowest() - depth;
+        // The heights of an edge's two ends over the cell at (x, z).
+        let ends = |x: usize, z: usize, (x0, z0): (usize, usize), (x1, z1): (usize, usize)| {
+            if terraced {
+                let y = self.top(x, z);
+                [y, y]
+            } else {
+                [self.h(x0, z0), self.h(x1, z1)]
+            }
+        };
+        for x in 0..w {
+            let back = ends(x, 0, (x, 0), (x + 1, 0));
+            let key = self.cell_key(x, 0);
+            wall(
+                Facing::NegZ,
+                0.0,
+                x as f32,
+                x as f32 + 1.0,
+                back,
+                floor,
+                key,
+                out,
+            );
+            let front = ends(x, d - 1, (x, d), (x + 1, d));
+            let key = self.cell_key(x, d - 1);
+            wall(
+                Facing::PosZ,
+                d as f32,
+                x as f32,
+                x as f32 + 1.0,
+                front,
+                floor,
+                key,
+                out,
+            );
+        }
+        for z in 0..d {
+            let left = ends(0, z, (0, z), (0, z + 1));
+            let key = self.cell_key(0, z);
+            wall(
+                Facing::NegX,
+                0.0,
+                z as f32,
+                z as f32 + 1.0,
+                left,
+                floor,
+                key,
+                out,
+            );
+            let right = ends(w - 1, z, (w, z), (w, z + 1));
+            let key = self.cell_key(w - 1, z);
+            wall(
+                Facing::PosX,
+                w as f32,
+                z as f32,
+                z as f32 + 1.0,
+                right,
+                floor,
+                key,
+                out,
+            );
+        }
+    }
+
+    /// The point `p` of grid space in meters from the terrain's origin.
+    fn position(&self, p: [f32; 3]) -> [f32; 3] {
+        let [w, d] = self.size.map(|s| s as f32 / 2.0);
+        [(p[0] - w) * self.cell, p[1], (p[2] - d) * self.cell]
+    }
+}
+
+/// A triangle of a terrain in grid space: its corners, their normals, its own unit
+/// normal and its key.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Face {
+    pub corners: [[f32; 3]; 3],
+    pub normals: [[f32; 3]; 3],
+    pub normal: [f32; 3],
+    pub key: u16,
+}
+
+/// Which way a vertical wall faces.
+#[derive(Clone, Copy)]
+enum Facing {
+    NegX,
+    PosX,
+    NegZ,
+    PosZ,
+}
+
+/// A vertical wall facing `facing`, in the plane `at` along its axis, from `from` to
+/// `to` along the other (Z for an X wall, X for a Z wall), with its top at `tops` at
+/// those two ends and its foot at `floor`. A triangle whose top end is at the floor
+/// has no area and is left out.
+#[allow(clippy::too_many_arguments)]
+fn wall(
+    facing: Facing,
+    at: f32,
+    from: f32,
+    to: f32,
+    tops: [f32; 2],
+    floor: f32,
+    key: u16,
+    out: &mut dyn FnMut(Face),
+) {
+    type Point = fn(f32, f32, f32) -> [f32; 3];
+    let (normal, point): ([f32; 3], Point) = match facing {
+        Facing::NegX => ([-1.0, 0.0, 0.0], |a, s, y| [a, y, s]),
+        Facing::PosX => ([1.0, 0.0, 0.0], |a, s, y| [a, y, s]),
+        Facing::NegZ => ([0.0, 0.0, -1.0], |a, s, y| [s, y, a]),
+        Facing::PosZ => ([0.0, 0.0, 1.0], |a, s, y| [s, y, a]),
+    };
+    // Counter-clockwise seen from the side it faces: along +X for +Z, along -Z for
+    // +X, and the other way for the negative sides.
+    let forward = matches!(facing, Facing::PosZ | Facing::NegX);
+    let (s0, s1, t0, t1) = if forward {
+        (from, to, tops[0], tops[1])
+    } else {
+        (to, from, tops[1], tops[0])
+    };
+    let foot0 = point(at, s0, floor);
+    let foot1 = point(at, s1, floor);
+    let top1 = point(at, s1, t1);
+    let top0 = point(at, s0, t0);
+    if t1 != floor {
+        out(Face {
+            corners: [foot0, foot1, top1],
+            normals: [normal; 3],
+            normal,
+            key,
+        });
+    }
+    if t0 != floor {
+        out(Face {
+            corners: [foot0, top1, top0],
+            normals: [normal; 3],
+            normal,
+            key,
+        });
+    }
+}
+
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if length == 0.0 || !length.is_finite() {
+        return [0.0, 1.0, 0.0];
+    }
+    v.map(|c| c / length)
+}
+
+fn too_many(terrain: &Terrain, limits: &Limits) -> Error {
+    Error::new(
+        ErrorCode::LimitExceeded,
+        format!(
+            "Terrain `{}` meshes to more triangles than the limit of {}",
+            terrain.name, limits.max_triangles
+        ),
+    )
+}
+
+/// The terrain's mesh: positions in meters from its origin, opaque triangles first,
+/// vertices of equal position, normal and UV welded. `vertices` counts the welded
+/// vertices against [`Limits::max_vertices`].
+pub(crate) fn mesh(
+    terrain: &Terrain,
+    texture: Option<&PaletteTexture>,
+    limits: &Limits,
+    vertices: &mut u64,
+) -> Result<Mesh> {
+    if terrain.triangle_count() > limits.max_triangles {
+        return Err(too_many(terrain, limits));
+    }
+    let (opaque, clear) = terrain.faces();
+    let uvs: Vec<[f32; 2]> = terrain
+        .keys
+        .iter()
+        .map(|&(key, _)| {
+            texture
+                .and_then(|t| t.uv_of(terrain.palette, key))
+                .unwrap_or([0.0, 0.0])
+        })
+        .collect();
+    let count = (opaque.len() + clear.len()) * 3;
+    let mut mesh = Mesh {
+        positions: Vec::with_capacity(count),
+        normals: Vec::with_capacity(count),
+        uvs: Vec::with_capacity(count),
+        indices: Vec::with_capacity(count),
+        ..Mesh::default()
+    };
+    for (i, face) in opaque.iter().chain(&clear).enumerate() {
+        if i == opaque.len() {
+            mesh.translucent_start = mesh.indices.len();
+        }
+        for (&c, &n) in face.corners.iter().zip(&face.normals) {
+            mesh.indices.push(mesh.positions.len() as u32);
+            mesh.positions.push(terrain.position(c));
+            mesh.normals.push(n);
+            mesh.uvs.push(uvs[face.key as usize]);
+        }
+    }
+    if clear.is_empty() {
+        mesh.translucent_start = mesh.indices.len();
+    }
+    mesh.naive_triangles = mesh.indices.len() as u64 / 3;
+    mesh.weld();
+    *vertices += mesh.positions.len() as u64;
+    if *vertices > limits.max_vertices {
+        return Err(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "With terrain `{}`, the meshes have more vertices than the limit of {}",
+                terrain.name, limits.max_vertices
+            ),
+        ));
+    }
+    Ok(mesh)
+}
+
+/// The terrain's triangles for a preview, in cells (heights divided by the cell's
+/// side), opaque then translucent; `None` past `max`.
+pub(crate) fn triangles(terrain: &Terrain, max: u64) -> Option<(Vec<Tri>, Vec<Tri>)> {
+    if terrain.triangle_count() > max {
+        return None;
+    }
+    let (opaque, clear) = terrain.faces();
+    let tri = |f: &Face| Tri {
+        corners: f.corners.map(|c| [c[0], c[1] / terrain.cell, c[2]]),
+        normal: f.normal,
+        color: terrain.keys[f.key as usize].1,
+    };
+    Some((
+        opaque.iter().map(tri).collect(),
+        clear.iter().map(tri).collect(),
+    ))
+}
+
+/// The box around a terrain in cells, as its preview draws it: `(min, max)`.
+pub(crate) fn preview_box(terrain: &Terrain) -> ([f32; 3], [f32; 3]) {
+    let (min, max) = terrain.extent();
+    (
+        [min[0], min[1] / terrain.cell, min[2]],
+        [max[0], max[1] / terrain.cell, max[2]],
+    )
+}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Heightmap terrain (#24): `terrain NAME WxD palette=P [cell=] [step=] [style=] [skirt=] [key=]`
+  with a `heights` grid of one character a corner (`0`-`9`, then `a`-`z`, times
+  `step=` meters) and a `paint` grid of one key a cell. `style=smooth` (smooth
+  normals from the slopes), `flat` (a normal a triangle) or `terraced` (a flat top at
+  each cell's highest corner, with walls where neighbors differ); cells split along
+  their shorter diagonal, the back left one on a tie. `skirt=` closes the sides. A
+  terrain is a model for names, export, preview and `meshbox.json`, centered at height
+  0; no model uses or derives from one. `Document::terrains`, `Document::terrain`,
+  `Terrain` and `TerrainStyle`.
+
 ## 0.2.0 (2026-12-01)
 
 Primitives, composition and derived models.

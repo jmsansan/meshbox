@@ -21,9 +21,9 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | --- | --- | --- |
 | `name` | string | The model's name. |
 | `file` | string | Its glb, `model-NAME.glb`. |
-| `size` | array of 3 integers, or `null` | A voxel model's width, depth and height in voxels; `null` for a model of primitives. |
-| `origin` | array of 3 numbers | The pivot in the model's units, `[x, y, z]`. |
-| `unit` | number | The side of one unit, in meters. |
+| `size` | array of 3 integers, or `null` | A voxel model's width, depth and height in voxels; `null` for a model of primitives or a terrain. |
+| `origin` | array of 3 numbers | The pivot in the model's units, `[x, y, z]`; for a terrain, in cells, with `y` 0. |
+| `unit` | number | The side of one unit, in meters: a terrain's cell. |
 | `bounds` | object, or `null` | `min` and `max`, each `[x, y, z]` in meters from the origin, around every vertex of the model's mesh; `null` for an empty mesh. |
 | `triangles` | integer | Triangles in the model's mesh, the models it uses included. |
 | `vertices` | integer | Vertices in that mesh, after equal ones are welded. |
