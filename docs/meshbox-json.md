@@ -27,7 +27,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | `bounds` | object, or `null` | `min` and `max`, each `[x, y, z]` in meters from the origin, around every vertex of the model's mesh; `null` for an empty mesh. |
 | `triangles` | integer | Triangles in the model's mesh, the models it uses included. |
 | `vertices` | integer | Vertices in that mesh, after equal ones are welded. |
-| `materials` | array of strings | The glb's materials, in order: `"opaque"` when the mesh has opaque triangles, `"translucent"` when it has translucent ones. |
+| `materials` | array of strings | The glb's materials, in order: `"opaque"` when the mesh has opaque triangles, `"translucent"` when it has translucent ones, `"water"` when a terrain has water over at least one cell. |
 | `nodes` | array of nodes | The glb's nodes for a model that uses others, its own first; empty for a model with one node. |
 
 ## A node

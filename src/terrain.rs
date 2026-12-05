@@ -68,6 +68,11 @@ pub struct Terrain {
     pub(crate) cells: Vec<u16>,
     /// The palette's keys and colors, copied so that a terrain answers alone.
     pub(crate) keys: Vec<(char, Color)>,
+    /// `water level= key=`: its height in meters and its key.
+    pub(crate) water: Option<(f32, u16)>,
+    /// `borders dither=`: the side of a dithered border cell's sub-quads, 2 or 4; 0
+    /// for none.
+    pub(crate) dither: u32,
 }
 
 impl Terrain {
@@ -112,6 +117,39 @@ impl Terrain {
         (x < w && z < d).then(|| self.keys[self.cell_key(x as usize, z as usize) as usize].0)
     }
 
+    /// The water's level in meters and its key, if the terrain has water.
+    pub fn water(&self) -> Option<(f32, char)> {
+        self.water
+            .map(|(level, key)| (level, self.keys[key as usize].0))
+    }
+    /// How many sub-quads a side a dithered border splits a cell into: 2 or 4, or
+    /// `None` without `borders`.
+    pub fn dither(&self) -> Option<u32> {
+        (self.dither > 0).then_some(self.dither)
+    }
+    /// Whether the cell `(x, z)` is under water: its lowest corner is below the
+    /// water's level.
+    pub fn is_under_water(&self, x: u32, z: u32) -> bool {
+        let [w, d] = self.size;
+        x < w && z < d && self.under_water(x as usize, z as usize)
+    }
+
+    pub(crate) fn height_at(&self, x: usize, z: usize) -> f32 {
+        self.h(x, z)
+    }
+
+    fn under_water(&self, x: usize, z: usize) -> bool {
+        let Some((level, _)) = self.water else {
+            return false;
+        };
+        let low = self
+            .h(x, z)
+            .min(self.h(x + 1, z))
+            .min(self.h(x, z + 1))
+            .min(self.h(x + 1, z + 1));
+        low < level
+    }
+
     fn h(&self, x: usize, z: usize) -> f32 {
         self.heights[z * (self.size[0] as usize + 1) + x]
     }
@@ -153,6 +191,7 @@ impl Terrain {
     pub(crate) fn triangle_count(&self) -> u64 {
         let mut count = 0u64;
         self.each_face(&mut |_| count += 1);
+        self.water_faces(&mut |_| count += 1);
         count
     }
 
@@ -175,22 +214,30 @@ impl Terrain {
     /// The box around the terrain in grid space, `(min, max)`, found from its heights
     /// without meshing it.
     pub(crate) fn extent(&self) -> ([f32; 3], [f32; 3]) {
-        let low = match self.skirt {
+        let mut low = match self.skirt {
             Some(depth) => self.lowest() - depth,
             None => self.lowest(),
         };
-        let high = self
+        let mut high = self
             .heights
             .iter()
             .fold(f32::NEG_INFINITY, |m, &h| m.max(h));
+        // Water over any cell, whose level may be above the ground.
+        if let Some((level, _)) = self.water {
+            let [w, d] = self.size.map(|s| s as usize);
+            if (0..d).any(|z| (0..w).any(|x| self.under_water(x, z))) {
+                low = low.min(level);
+                high = high.max(level);
+            }
+        }
         let [w, d] = self.size.map(|s| s as f32);
         ([0.0, low, 0.0], [w, high, d])
     }
 
     /// The terrain's triangles, opaque then translucent, in grid space: X and Z in
     /// cells from the back left corner, Y in meters.
-    pub(crate) fn faces(&self) -> (Vec<Face>, Vec<Face>) {
-        let (mut opaque, mut clear) = (Vec::new(), Vec::new());
+    pub(crate) fn faces(&self) -> (Vec<Face>, Vec<Face>, Vec<Face>) {
+        let (mut opaque, mut clear, mut water) = (Vec::new(), Vec::new(), Vec::new());
         self.each_face(&mut |f| {
             if self.keys[f.key as usize].1.a == 255 {
                 opaque.push(f);
@@ -198,7 +245,8 @@ impl Terrain {
                 clear.push(f);
             }
         });
-        (opaque, clear)
+        self.water_faces(&mut |f| water.push(f));
+        (opaque, clear, water)
     }
 
     /// Each triangle of the terrain in a fixed order: the cells' tops row by row, a
@@ -227,7 +275,173 @@ impl Terrain {
         }
     }
 
+    /// For a cell at a border, when borders are dithered: the key of its first
+    /// neighbor of another key, looking back, left, right then front, and which of
+    /// those it is (0 to 3).
+    fn border(&self, x: usize, z: usize) -> Option<(u16, u32)> {
+        if self.dither == 0 {
+            return None;
+        }
+        let [w, d] = self.size.map(|s| s as usize);
+        let key = self.cell_key(x, z);
+        let neighbors = [
+            (z > 0).then(|| (x, z - 1)),
+            (x > 0).then(|| (x - 1, z)),
+            (x + 1 < w).then(|| (x + 1, z)),
+            (z + 1 < d).then(|| (x, z + 1)),
+        ];
+        neighbors.iter().enumerate().find_map(|(side, n)| {
+            let (nx, nz) = (*n)?;
+            let other = self.cell_key(nx, nz);
+            (other != key).then_some((other, side as u32))
+        })
+    }
+
+    /// A border cell split into `n` × `n` sub-quads, each in the cell's key or, by an
+    /// ordered dither that thins out away from the border, its neighbor's.
+    fn dithered(&self, x: usize, z: usize, other: u16, side: u32, out: &mut dyn FnMut(Face)) {
+        let n = self.dither;
+        let key = self.cell_key(x, z);
+        let terraced = self.style == TerrainStyle::Terraced;
+        let h = |dx: usize, dz: usize| f64::from(self.h(x + dx, z + dz));
+        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
+        let top = self.top(x, z);
+        // A terraced top is split along the main diagonal, as undithered.
+        let main = terraced || self.main_diagonal(x, z);
+        // `a * (1 - t) + b * t`: exactly `a` and `b` at the ends.
+        let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+        let normals = if self.style == TerrainStyle::Smooth {
+            Some([
+                self.corner_normal(x, z),
+                self.corner_normal(x + 1, z),
+                self.corner_normal(x, z + 1),
+                self.corner_normal(x + 1, z + 1),
+            ])
+        } else {
+            None
+        };
+        let point = |i: u32, j: u32| -> ([f32; 3], [f32; 3]) {
+            let (u, v) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            // On the cell's own two triangles, so that splitting it keeps its surface:
+            // weights of its corners in `f64`, rounded once, exact at the corners.
+            let y = if terraced {
+                f64::from(top)
+            } else if main {
+                if u >= v {
+                    (1.0 - u) * h00 + (u - v) * h10 + v * h11
+                } else {
+                    (1.0 - v) * h00 + (v - u) * h01 + u * h11
+                }
+            } else if u + v <= 1.0 {
+                (1.0 - u - v) * h00 + u * h10 + v * h01
+            } else {
+                (1.0 - v) * h10 + (1.0 - u) * h01 + (u + v - 1.0) * h11
+            } as f32;
+            let (uf, vf) = (u as f32, v as f32);
+            let normal = match normals {
+                Some([n00, n10, n01, n11]) => normalize(
+                    [0, 1, 2].map(|c| mix(mix(n00[c], n10[c], uf), mix(n01[c], n11[c], uf), vf)),
+                ),
+                None => [0.0, 1.0, 0.0],
+            };
+            ([x as f32 + uf, y, z as f32 + vf], normal)
+        };
+        // The sub-quads along the border, row by row from it: in row `k`, the
+        // `(n - k) / 2` (rounded down) of lowest Bayer threshold take the neighbor's key:
+        // half at the border, fewer further in.
+        let mut swapped = vec![false; (n * n) as usize];
+        for k in 0..n {
+            let mut row: Vec<(u32, u32, u32)> = (0..n)
+                .map(|s| {
+                    let (i, j) = match side {
+                        0 => (s, k),
+                        1 => (k, s),
+                        2 => (n - 1 - k, s),
+                        _ => (s, n - 1 - k),
+                    };
+                    (crate::terrain_paint::bayer(n, i, j), i, j)
+                })
+                .collect();
+            row.sort_unstable();
+            for &(_, i, j) in row.iter().take(((n - k) / 2) as usize) {
+                swapped[(j * n + i) as usize] = true;
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let k_used = if swapped[(j * n + i) as usize] {
+                    other
+                } else {
+                    key
+                };
+                let c = [
+                    point(i, j),
+                    point(i, j + 1),
+                    point(i + 1, j + 1),
+                    point(i + 1, j),
+                ];
+                // Split along the cell's diagonal, which the sub-quads on it follow.
+                let tris = if main {
+                    [[0, 1, 2], [0, 2, 3]]
+                } else {
+                    [[0, 1, 3], [3, 1, 2]]
+                };
+                for t in tris {
+                    let corners = t.map(|q| c[q].0);
+                    let face = if terraced {
+                        [0.0, 1.0, 0.0]
+                    } else {
+                        self.face_normal(corners)
+                    };
+                    let normals = match self.style {
+                        TerrainStyle::Smooth => t.map(|q| c[q].1),
+                        _ => [face; 3],
+                    };
+                    out(Face {
+                        corners,
+                        normals,
+                        normal: face,
+                        key: k_used,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The water: a flat square at its level over each cell under it.
+    fn water_faces(&self, out: &mut dyn FnMut(Face)) {
+        let Some((level, key)) = self.water else {
+            return;
+        };
+        let [w, d] = self.size.map(|s| s as usize);
+        let up = [0.0, 1.0, 0.0];
+        for z in 0..d {
+            for x in 0..w {
+                if !self.under_water(x, z) {
+                    continue;
+                }
+                let (xf, zf) = (x as f32, z as f32);
+                let p = |dx: f32, dz: f32| [xf + dx, level, zf + dz];
+                for corners in [
+                    [p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0)],
+                    [p(0.0, 0.0), p(1.0, 1.0), p(1.0, 0.0)],
+                ] {
+                    out(Face {
+                        corners,
+                        normals: [up; 3],
+                        normal: up,
+                        key,
+                    });
+                }
+            }
+        }
+    }
+
     fn cell_faces(&self, x: usize, z: usize, out: &mut dyn FnMut(Face)) {
+        if let Some((other, side)) = self.border(x, z) {
+            self.dithered(x, z, other, side, out);
+            return;
+        }
         let key = self.cell_key(x, z);
         let (xf, zf) = (x as f32, z as f32);
         if self.style == TerrainStyle::Terraced {
@@ -488,7 +702,7 @@ pub(crate) fn mesh(
     if terrain.triangle_count() > limits.max_triangles {
         return Err(too_many(terrain, limits));
     }
-    let (opaque, clear) = terrain.faces();
+    let (opaque, clear, water) = terrain.faces();
     let uvs: Vec<[f32; 2]> = terrain
         .keys
         .iter()
@@ -498,7 +712,7 @@ pub(crate) fn mesh(
                 .unwrap_or([0.0, 0.0])
         })
         .collect();
-    let count = (opaque.len() + clear.len()) * 3;
+    let count = (opaque.len() + clear.len() + water.len()) * 3;
     let mut mesh = Mesh {
         positions: Vec::with_capacity(count),
         normals: Vec::with_capacity(count),
@@ -506,7 +720,7 @@ pub(crate) fn mesh(
         indices: Vec::with_capacity(count),
         ..Mesh::default()
     };
-    for (i, face) in opaque.iter().chain(&clear).enumerate() {
+    for (i, face) in opaque.iter().chain(&clear).chain(&water).enumerate() {
         if i == opaque.len() {
             mesh.translucent_start = mesh.indices.len();
         }
@@ -517,9 +731,11 @@ pub(crate) fn mesh(
             mesh.uvs.push(uvs[face.key as usize]);
         }
     }
-    if clear.is_empty() {
+    if clear.is_empty() && water.is_empty() {
         mesh.translucent_start = mesh.indices.len();
     }
+    // The water comes last, apart, with a material of its own.
+    mesh.water = water.len() * 3;
     mesh.naive_triangles = mesh.indices.len() as u64 / 3;
     mesh.weld();
     *vertices += mesh.positions.len() as u64;
@@ -541,7 +757,7 @@ pub(crate) fn triangles(terrain: &Terrain, max: u64) -> Option<(Vec<Tri>, Vec<Tr
     if terrain.triangle_count() > max {
         return None;
     }
-    let (opaque, clear) = terrain.faces();
+    let (opaque, clear, water) = terrain.faces();
     let tri = |f: &Face| Tri {
         corners: f.corners.map(|c| [c[0], c[1] / terrain.cell, c[2]]),
         normal: f.normal,
@@ -549,7 +765,7 @@ pub(crate) fn triangles(terrain: &Terrain, max: u64) -> Option<(Vec<Tri>, Vec<Tr
     };
     Some((
         opaque.iter().map(tri).collect(),
-        clear.iter().map(tri).collect(),
+        clear.iter().chain(&water).map(tri).collect(),
     ))
 }
 

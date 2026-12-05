@@ -217,6 +217,7 @@ pub(crate) fn mesh(
         indices: Vec::with_capacity(n * 6),
         translucent_start: opaque.len() * 6,
         naive_triangles: faces * 2,
+        water: 0,
     };
     // Each key's UV, looked up once.
     let uvs: Vec<[f32; 2]> = model

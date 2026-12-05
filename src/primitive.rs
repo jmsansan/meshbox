@@ -224,6 +224,11 @@ impl ShapeModel {
 /// trigonometry: the angle is folded into the first quadrant with exact integer
 /// arithmetic, then a Taylor series runs in `f64`. Quarter turns are exact.
 pub(crate) fn turn(k: u32, n: u32) -> [f32; 2] {
+    turn64(k, n).map(|v| v as f32)
+}
+
+/// [`turn`] in `f64`.
+pub(crate) fn turn64(k: u32, n: u32) -> [f64; 2] {
     let t = (k % n) as u64;
     let n64 = n as u64;
     let quadrant = 4 * t / n64;
@@ -240,7 +245,7 @@ pub(crate) fn turn(k: u32, n: u32) -> [f32; 2] {
         2 => (-c, -s),
         _ => (s, -c),
     };
-    [c as f32, s as f32]
+    [c, s]
 }
 
 /// `(cos x, sin x)` for `0 <= x <= π/2`, by Taylor series to well past `f32`'s

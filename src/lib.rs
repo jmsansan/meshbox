@@ -30,6 +30,7 @@ mod primitive;
 mod random;
 mod raster;
 mod terrain;
+mod terrain_paint;
 mod text;
 mod transform;
 mod voxel;

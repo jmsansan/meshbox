@@ -11,6 +11,7 @@ use super::{
 use crate::noise::{MAX_OCTAVES, Noise};
 use crate::palette::Palette;
 use crate::terrain::{Edit, Terrain, TerrainStyle, apply};
+use crate::terrain_paint::{Compare, Paint, Path, Rule, paint};
 use crate::{Error, ErrorCode, Position};
 
 /// A terrain as written, before its keys are looked up in its palette.
@@ -30,6 +31,12 @@ pub(crate) struct TerrainDef<'a> {
     /// The `paint` rows, from the back, each with its index.
     pub paint: Option<Vec<(usize, Token<'a>)>>,
     /// Whether its blocks had no error: only then is the terrain made.
+    /// The rules and paths, in the order written.
+    pub paints: Vec<PaintDef<'a>>,
+    /// `water level= key=`.
+    pub water: Option<(f32, (char, Token<'a>))>,
+    /// `borders dither=`: 2 or 4, or 0.
+    pub dither: u32,
     pub body_ok: bool,
 }
 
@@ -90,6 +97,7 @@ impl<'a> Parser<'a, '_> {
         // A terrain's corners are held as a grid's cells are: they count toward
         // `max_voxels` once the terrain is made; one terrain alone must fit.
         let corners = (u64::from(width) + 1) * (u64::from(depth) + 1);
+        let cells = u64::from(width) * u64::from(depth);
         let fits = usize::try_from(corners)
             .ok()
             .and_then(|c| c.checked_mul(8))
@@ -160,6 +168,9 @@ impl<'a> Parser<'a, '_> {
         let mut heights: Option<Position> = None;
         let mut paint: Option<(Vec<(usize, Token<'a>)>, Position)> = None;
         let mut edits = Vec::new();
+        let mut paints: Vec<PaintDef<'a>> = Vec::new();
+        let mut water: Option<(f32, (char, Token<'a>), Position)> = None;
+        let mut dither: Option<(u32, Position)> = None;
         for child in &node.children {
             let first = child.line.first();
             match first.text {
@@ -181,7 +192,7 @@ impl<'a> Parser<'a, '_> {
                                 self.errors.push(first.error(
                                     ErrorCode::LimitExceeded,
                                     format!(
-                                        "Terrain edits walk more corners than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
                                     ),
                                 ));
                             } else {
@@ -192,11 +203,61 @@ impl<'a> Parser<'a, '_> {
                     }
                     continue;
                 }
+                "rule" | "path" => {
+                    match paint_line(child) {
+                        Ok(p) => {
+                            // A rule walks every cell once, a path once a segment.
+                            let passes = match &p {
+                                PaintDef::Path { points, .. } => points.len().max(2) as u64 - 1,
+                                PaintDef::Rule { .. } => 1,
+                            };
+                            let max = self.limits.max_voxels.saturating_mul(MAX_EDIT_WORK);
+                            self.terrain_work = self
+                                .terrain_work
+                                .saturating_add(cells.saturating_mul(passes));
+                            if self.terrain_work > max {
+                                self.errors.push(first.error(
+                                    ErrorCode::LimitExceeded,
+                                    format!(
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                    ),
+                                ));
+                            } else {
+                                paints.push(p);
+                            }
+                        }
+                        Err(e) => self.errors.push(e),
+                    }
+                    continue;
+                }
+                "water" | "borders" => {
+                    let once = if first.text == "water" {
+                        water.as_ref().map(|(_, _, at)| *at)
+                    } else {
+                        dither.map(|(_, at)| at)
+                    };
+                    if let Some(at) = once {
+                        self.errors.push(first.error(
+                            ErrorCode::DuplicateName,
+                            format!("`{}` is already written on line {}", first.text, at.line),
+                        ));
+                        continue;
+                    }
+                    let parsed = if first.text == "water" {
+                        water_line(child).map(|(level, key)| water = Some((level, key, first.pos)))
+                    } else {
+                        borders_line(child).map(|n| dither = Some((n, first.pos)))
+                    };
+                    if let Err(e) = parsed {
+                        self.errors.push(e);
+                    }
+                    continue;
+                }
                 other => {
                     self.errors.push(first.error(
                         ErrorCode::Syntax,
                         format!(
-                            "Unexpected `{other}` in a terrain; expected `heights`, `paint`, `noise`, `raise`, `lower`, `flatten` or `set`"
+                            "Unexpected `{other}` in a terrain; expected `heights`, `paint`, `noise`, `raise`, `lower`, `flatten`, `set`, `rule`, `path`, `water` or `borders`"
                         ),
                     ));
                     continue;
@@ -269,6 +330,9 @@ impl<'a> Parser<'a, '_> {
             skirt,
             key,
             edits,
+            paints,
+            water: water.map(|(level, key, _)| (level, key)),
+            dither: dither.map_or(0, |(n, _)| n),
             paint: paint.map(|(r, _)| r),
             body_ok: self.errors.found() == found,
         });
@@ -354,6 +418,37 @@ impl<'a> Parser<'a, '_> {
                 },
                 None => None,
             };
+            // The keys of rules, paths and water, found in the palette.
+            let mut resolved: Vec<Paint> = Vec::with_capacity(def.paints.len());
+            for p in &def.paints {
+                let (PaintDef::Rule { key, .. } | PaintDef::Path { key, .. }) = p;
+                let Some(k) = slot(key.0, key.1.pos, &mut self.errors) else {
+                    ok = false;
+                    continue;
+                };
+                resolved.push(match p {
+                    PaintDef::Rule { slope, height, .. } => Paint::Rule(Rule {
+                        key: k,
+                        slope: *slope,
+                        height: *height,
+                    }),
+                    PaintDef::Path { width, points, .. } => Paint::Path(Path {
+                        key: k,
+                        width: *width,
+                        points: points.clone(),
+                    }),
+                });
+            }
+            let water = match def.water {
+                Some((level, (k, t))) => match slot(k, t.pos, &mut self.errors) {
+                    Some(s) => Some((level, s)),
+                    None => {
+                        ok = false;
+                        None
+                    }
+                },
+                None => None,
+            };
             // Keys are checked before anything is allocated.
             if let Some(rows) = &def.paint {
                 for &(_, row) in rows {
@@ -422,7 +517,7 @@ impl<'a> Parser<'a, '_> {
                 out.push(None);
                 continue;
             }
-            out.push(Some(Terrain {
+            let mut terrain = Terrain {
                 name: def.name.text.to_owned(),
                 size: def.size,
                 palette: p,
@@ -432,7 +527,11 @@ impl<'a> Parser<'a, '_> {
                 heights,
                 cells,
                 keys: palette.keys.clone(),
-            }));
+                water,
+                dither: def.dither,
+            };
+            paint(&mut terrain, &resolved);
+            out.push(Some(terrain));
         }
         out
     }
@@ -733,5 +832,221 @@ fn edit(node: &Node, size: [u32; 2]) -> Parsed<Edit> {
                 to: bounded(need("to")?, "A height")?,
             })
         }
+    }
+}
+
+/// A rule or a path as written, before its key is found in the palette.
+pub(crate) enum PaintDef<'a> {
+    Rule {
+        key: (char, Token<'a>),
+        slope: Option<(Compare, f64)>,
+        height: Option<(Compare, f64)>,
+    },
+    Path {
+        key: (char, Token<'a>),
+        width: f32,
+        points: Vec<[f32; 2]>,
+    },
+}
+
+/// The most points of a path.
+const MAX_POINTS: usize = 4096;
+
+/// The `key=` of a painting line.
+fn key_option(token: Token) -> Parsed<(char, Token)> {
+    let value = Token {
+        text: &token.text["key=".len()..],
+        pos: token.at("key=".len()),
+    };
+    Ok((palette_key(value)?, value))
+}
+
+/// `rule key=K [slope>D|slope<D] [height>H|height<H]` or `path key=K [width=W]
+/// points=X,Z X,Z ...`.
+fn paint_line<'a>(node: &Node<'a>) -> Parsed<PaintDef<'a>> {
+    let tokens = &node.line.tokens;
+    let what = tokens[0].text;
+    super::no_children(node, "a painting line")?;
+    let mut key = None;
+    let twice = |t: Token| {
+        t.error(
+            ErrorCode::Syntax,
+            format!(
+                "`{}` is given twice",
+                t.text.split(['=', '>', '<']).next().unwrap_or("")
+            ),
+        )
+    };
+    if what == "rule" {
+        let (mut slope, mut height) = (None, None);
+        for &t in &tokens[1..] {
+            if t.text.starts_with("key=") {
+                if key.is_some() {
+                    return Err(twice(t));
+                }
+                key = Some(key_option(t)?);
+                continue;
+            }
+            let Some(at) = t.text.find(['>', '<']) else {
+                return Err(t.error(
+                    ErrorCode::Syntax,
+                    format!(
+                        "Expected `key=`, `slope>D`, `slope<D`, `height>H` or `height<H`, not `{}`",
+                        t.text
+                    ),
+                ));
+            };
+            let (name, rest) = t.text.split_at(at);
+            let compare = if rest.starts_with('>') {
+                Compare::Above
+            } else {
+                Compare::Below
+            };
+            let value = Token {
+                text: &rest[1..],
+                pos: t.at(name.chars().count() + 1),
+            };
+            match name {
+                "slope" => {
+                    if slope.is_some() {
+                        return Err(twice(t));
+                    }
+                    let degrees = whole(value, 0, 89, "A slope in degrees")? as u32;
+                    let cos = crate::primitive::turn64(degrees, 360)[0];
+                    slope = Some((compare, cos * cos));
+                }
+                "height" => {
+                    if height.is_some() {
+                        return Err(twice(t));
+                    }
+                    height = Some((compare, f64::from(bounded(value, "A height")?)));
+                }
+                _ => {
+                    return Err(t.error(
+                        ErrorCode::Syntax,
+                        format!("A rule tests `slope` or `height`, not `{name}`"),
+                    ));
+                }
+            }
+        }
+        let last = tokens[tokens.len() - 1];
+        let key = key.ok_or_else(|| last.end_error("Expected `key=` for `rule`".to_owned()))?;
+        if slope.is_none() && height.is_none() {
+            return Err(last.end_error(
+                "A rule needs a condition: `slope>D`, `slope<D`, `height>H` or `height<H`"
+                    .to_owned(),
+            ));
+        }
+        return Ok(PaintDef::Rule { key, slope, height });
+    }
+    let (mut width, mut points): (Option<f32>, Option<Vec<[f32; 2]>>) = (None, None);
+    for &t in &tokens[1..] {
+        if let Some(value) = t.text.strip_prefix("width=") {
+            if width.is_some() {
+                return Err(twice(t));
+            }
+            let value = Token {
+                text: value,
+                pos: t.at("width=".len()),
+            };
+            let w = bounded(value, "A width")?;
+            if w <= 0.0 {
+                return Err(value.error(
+                    ErrorCode::InvalidArgument,
+                    format!("A width is more than 0, not `{}`", value.text),
+                ));
+            }
+            width = Some(w);
+        } else if t.text.starts_with("key=") {
+            if key.is_some() {
+                return Err(twice(t));
+            }
+            key = Some(key_option(t)?);
+        } else if let Some(value) = t.text.strip_prefix("points=") {
+            if points.is_some() {
+                return Err(twice(t));
+            }
+            points = Some(vec![pair(Token {
+                text: value,
+                pos: t.at("points=".len()),
+            })?]);
+        } else if let Some(list) = points.as_mut().filter(|_| !t.text.contains('=')) {
+            if list.len() == MAX_POINTS {
+                return Err(t.error(
+                    ErrorCode::LimitExceeded,
+                    format!("A path has at most {MAX_POINTS} points"),
+                ));
+            }
+            list.push(pair(t)?);
+        } else {
+            return Err(t.error(
+                ErrorCode::Syntax,
+                format!(
+                    "Expected `key=`, `width=` or `points=X,Z X,Z ...` for `path`, not `{}`",
+                    t.text
+                ),
+            ));
+        }
+    }
+    let last = tokens[tokens.len() - 1];
+    let key = key.ok_or_else(|| last.end_error("Expected `key=` for `path`".to_owned()))?;
+    let points = points
+        .ok_or_else(|| last.end_error("Expected `points=X,Z X,Z ...` for `path`".to_owned()))?;
+    Ok(PaintDef::Path {
+        key,
+        width: width.unwrap_or(1.0),
+        points,
+    })
+}
+
+/// `water level=H key=K`.
+fn water_line<'a>(node: &Node<'a>) -> Parsed<(f32, (char, Token<'a>))> {
+    let tokens = &node.line.tokens;
+    super::no_children(node, "`water`")?;
+    let (mut level, mut key) = (None, None);
+    for &t in &tokens[1..] {
+        if let Some(value) = t.text.strip_prefix("level=").filter(|_| level.is_none()) {
+            level = Some(bounded(
+                Token {
+                    text: value,
+                    pos: t.at("level=".len()),
+                },
+                "A water level",
+            )?);
+        } else if t.text.starts_with("key=") && key.is_none() {
+            key = Some(key_option(t)?);
+        } else {
+            return Err(t.error(
+                ErrorCode::Syntax,
+                format!(
+                    "Expected `level=` and `key=` for `water`, once each, not `{}`",
+                    t.text
+                ),
+            ));
+        }
+    }
+    let last = tokens[tokens.len() - 1];
+    let level = level.ok_or_else(|| last.end_error("Expected `level=` for `water`".to_owned()))?;
+    let key = key.ok_or_else(|| last.end_error("Expected `key=` for `water`".to_owned()))?;
+    Ok((level, key))
+}
+
+/// `borders dither=bayer2|bayer4`: the side of the sub-quads.
+fn borders_line(node: &Node) -> Parsed<u32> {
+    let tokens = &node.line.tokens;
+    super::no_children(node, "`borders`")?;
+    let invalid = |t: Token| {
+        t.error(
+            ErrorCode::Syntax,
+            "Expected `borders dither=bayer2` or `borders dither=bayer4`",
+        )
+    };
+    let [_, t] = tokens[..] else {
+        return Err(invalid(*tokens.get(2).unwrap_or(&tokens[0])));
+    };
+    match t.text {
+        "dither=bayer2" => Ok(2),
+        "dither=bayer4" => Ok(4),
+        _ => Err(invalid(t)),
     }
 }

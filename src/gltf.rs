@@ -124,9 +124,11 @@ pub(crate) fn glb_tree(
     let any_opaque = parts.iter().any(|p| p.mesh.translucent_start > 0);
     let any_clear = parts
         .iter()
-        .any(|p| p.mesh.indices.len() > p.mesh.translucent_start);
+        .any(|p| !p.mesh.translucent_indices().is_empty());
+    let any_water = parts.iter().any(|p| p.mesh.water > 0);
     let opaque_material = any_opaque.then_some(0);
     let clear_material = any_clear.then_some(any_opaque as usize);
+    let water_material = any_water.then_some(any_opaque as usize + any_clear as usize);
     let mut meshes = Vec::new();
     // The index of each part's mesh among those written.
     let mut mesh_of = Vec::with_capacity(parts.len());
@@ -164,6 +166,7 @@ pub(crate) fn glb_tree(
             for (indices, material) in [
                 (mesh.opaque_indices(), opaque_material),
                 (mesh.translucent_indices(), clear_material),
+                (mesh.water_indices(), water_material),
             ] {
                 if indices.is_empty() {
                     continue;
@@ -233,6 +236,11 @@ pub(crate) fn glb_tree(
         if any_clear {
             materials.push(format!(
                 "{{\"name\":\"translucent\",{pbr},\"alphaMode\":\"BLEND\"}}"
+            ));
+        }
+        if any_water {
+            materials.push(format!(
+                "{{\"name\":\"water\",{pbr},\"alphaMode\":\"BLEND\"}}"
             ));
         }
         let _ = write!(
