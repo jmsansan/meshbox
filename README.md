@@ -45,7 +45,8 @@ recolored into a palette derived from the first.
 | Composed models: parts, turns, mirrors and reuse | Available |
 | Derived models and modifiers | Available |
 | Solids from 2D grids: extrude and lathe | Available |
-| Heightmap terrain | Planned (0.3) |
+| Heightmap terrain from a text grid: smooth, flat or terraced | Available |
+| Procedural heights, painting rules and chunks for physics | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
@@ -380,6 +381,55 @@ as its source `grid:NAME:STEP`, and may go on with modifiers:
 Fully transparent keys are empty. Grids have names of their own, apart from
 models.
 
+### Terrain
+
+```meshbox
+palette field
+  g #6aa84f
+  s #c9b27c
+
+terrain meadow 8x6 cell=1 step=0.25 palette=field style=smooth skirt=0.5
+  heights
+    000011110
+    001122210
+    012244210
+    012344210
+    001222100
+    000111000
+    000000000
+  paint
+    gggggggg
+    ggggsssg
+    ggggsggg
+    ggssgggg
+    gsgggggg
+    sggggggg
+```
+
+`terrain NAME WxD palette=P` is ground of `W` by `D` square cells, along X and Z,
+each `cell=` meters wide (default 1).
+
+- `heights` is a grid of one character per corner of a cell, so `W + 1` by `D + 1`:
+  `0` to `9`, then `a` to `z` for 10 to 35, each times `step=` meters (default
+  0.25). Its rows run from the back (-Z) to the front (+Z), as a voxel model's levels
+  do. Without `heights`, the ground is flat at 0.
+- `paint` is a grid of `W` by `D` palette keys, one per cell. `key=K` paints the cells
+  without one, which is every cell when there is no `paint`; one of them is needed. A
+  cell's key is visible: `.` and fully transparent keys are errors. Translucent keys
+  are drawn after the opaque ones, as in models.
+- `style=smooth` (the default) makes two triangles a cell with smooth normals, each
+  corner's from the slopes to its neighbors; `style=flat` gives each triangle its own
+  normal, for a low-poly look; `style=terraced` makes each cell a flat top at the
+  height of its highest corner, with vertical sides where neighbors differ, in the
+  higher cell's key. A smooth or flat cell is split along its shorter diagonal, from
+  its back left corner to its front right one on a tie, so the result is the same
+  everywhere.
+- `skirt=DEPTH` closes the four sides with walls down to `DEPTH` meters below the
+  lowest ground, for terrain seen at an edge.
+
+A terrain is a model: it shares their names, and it exports, previews and appears in
+`meshbox.json` as they do, its origin the middle of the grid at height 0. No model can
+use or derive from it. Its corners count toward `max_voxels`.
 ### Imports
 
 ```text
@@ -546,7 +596,7 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 
 ## Limitations
 
-- Terrain, generators, animation and materials are planned (see the
+- Procedural terrain, generators, animation and materials are planned (see the
   table above). Rotations are whole degrees.
 - Faces are flat colors from the palette texture; there are no smooth normals,
   ambient occlusion or per-key materials yet.

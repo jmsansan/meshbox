@@ -5,6 +5,7 @@ mod grid;
 mod import;
 pub(crate) mod lex;
 mod shapes;
+mod terrain;
 
 use import::Files;
 pub(crate) use import::Loader;
@@ -20,7 +21,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model` or `grid`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid` or `terrain`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -95,6 +96,7 @@ pub(crate) fn parse(
         shape_models: Vec::new(),
         derived: Vec::new(),
         grids: Vec::new(),
+        terrains: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -190,6 +192,7 @@ struct Parser<'a, 'l> {
     shape_models: Vec<shapes::ShapeModelDef<'a>>,
     derived: Vec<derive::DerivedDef<'a>>,
     grids: Vec<grid::GridDef<'a>>,
+    terrains: Vec<terrain::TerrainDef<'a>>,
     /// The models in definition order.
     order: Vec<Def>,
     definitions: usize,
@@ -205,6 +208,7 @@ enum Def {
     Voxels(usize),
     Shapes(usize),
     Derived(usize),
+    Terrain(usize),
 }
 
 /// The name and the arguments of a definition's first line.
@@ -459,6 +463,7 @@ impl<'a> Parser<'a, '_> {
             "voxels" => self.voxels(node),
             "model" => self.shape_model(node),
             "grid" => self.grid(node),
+            "terrain" => self.terrain(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -1098,12 +1103,24 @@ impl<'a> Parser<'a, '_> {
             });
         }
         let grids = self.resolve_grids(&index, &kept, &written);
-        let (models, shape_models, order) =
-            self.resolve_models(&index, &kept, &written, &repeated, voxel_models, &grids);
+        let terrains = self.resolve_terrains(&index, &kept, &written, &|i| {
+            repeated.contains(&Def::Terrain(i))
+        });
+        let made: Vec<bool> = terrains.iter().map(Option::is_some).collect();
+        let (models, shape_models, order) = self.resolve_models(
+            &index,
+            &kept,
+            &written,
+            &repeated,
+            voxel_models,
+            &grids,
+            &made,
+        );
         Document {
             palettes: kept,
             models,
             shape_models,
+            terrains: terrains.into_iter().flatten().collect(),
             order,
         }
     }
@@ -1114,6 +1131,7 @@ impl<'a> Parser<'a, '_> {
             Def::Voxels(i) => self.models[i].name,
             Def::Shapes(i) => self.shape_models[i].name,
             Def::Derived(i) => self.derived[i].name,
+            Def::Terrain(i) => self.terrains[i].name,
         }
     }
 

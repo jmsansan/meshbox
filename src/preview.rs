@@ -11,6 +11,7 @@ use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
 use crate::palette::Palette;
 use crate::raster::{Canvas, SUBPIXEL, Vertex, blend};
+use crate::terrain;
 use crate::{Color, Error, ErrorCode, Image, Limits, Result, label_font};
 
 /// How a preview sheet is drawn.
@@ -323,6 +324,16 @@ pub(crate) fn sheet(
                     entry,
                 }
             }
+            Source::Terrain(t) => {
+                let (min, max) = terrain::preview_box(t);
+                Row {
+                    min,
+                    max,
+                    label: format!("{} {}x{}", t.name, t.size[0], t.size[1]),
+                    model,
+                    entry,
+                }
+            }
         };
         let frames = VIEWS.map(|v| Frame::new(v, row.min, row.max, options.scale));
         // Each view is within the image limits before anything is drawn.
@@ -359,9 +370,9 @@ pub(crate) fn sheet(
                     .ok_or_else(|| too_many(&m.name, limits))?;
                 (Some((opaque, clear)), None)
             }
-            Source::Shapes(m) => {
+            Source::Shapes(_) | Source::Terrain(_) => {
                 let tris = model::triangles(doc, row.entry, limits.max_triangles)
-                    .ok_or_else(|| too_many(&m.name, limits))?;
+                    .ok_or_else(|| too_many(row.model.name(), limits))?;
                 (None, Some(tris))
             }
         };
@@ -374,7 +385,7 @@ pub(crate) fn sheet(
                         quad_triangles(frame, c, palette),
                     )
                 }
-                (Source::Shapes(_), _, Some((o, c))) => {
+                (Source::Shapes(_) | Source::Terrain(_), _, Some((o, c))) => {
                     (shape_triangles(frame, o), shape_triangles(frame, c))
                 }
                 _ => (Vec::new(), Vec::new()),

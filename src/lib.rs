@@ -27,6 +27,7 @@ pub mod png;
 mod preview;
 mod primitive;
 mod raster;
+mod terrain;
 mod text;
 mod transform;
 mod voxel;
@@ -41,6 +42,7 @@ pub use mesh::{Bounds, Mesh, MeshStats};
 pub use palette::{Palette, PaletteTexture};
 pub use preview::PreviewOptions;
 pub use primitive::ShapeModel;
+pub use terrain::{Terrain, TerrainStyle};
 pub use voxel::VoxelModel;
 
 /// The README's Rust examples, compiled and run as doc tests.

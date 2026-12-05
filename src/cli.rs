@@ -570,7 +570,10 @@ fn render(
                     mesh,
                     &export.nodes(name),
                 ),
-                (None, None) => model_json(name, None, [0.0; 3], 1.0, &file, mesh, &[]),
+                (None, None) => match document.terrain(name) {
+                    Some(t) => model_json(name, None, t.origin(), t.cell(), &file, mesh, &[]),
+                    None => model_json(name, None, [0.0; 3], 1.0, &file, mesh, &[]),
+                },
             }
         })
         .collect();
