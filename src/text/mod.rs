@@ -1066,7 +1066,7 @@ impl<'a> Parser<'a, '_> {
                     }
                 };
                 let mut spec = t.spec.clone();
-                spec.trunk_key = look(t.trunk_key);
+                spec.trunk_key = t.trunk_key.map_or(0, &mut look);
                 spec.branch_key = match t.branch_key {
                     Some(k) => look(k),
                     None => spec.trunk_key,
@@ -1094,13 +1094,10 @@ impl<'a> Parser<'a, '_> {
                         voxel_models[def_index] = Some(model);
                         trees.push(Tree { tips, ..tree });
                     }
-                    Err(TooLarge::Side(max)) => self.errors.push(def.name.error(
-                        ErrorCode::LimitExceeded,
-                        format!(
-                            "Tree `{}` grows more than the limit of {max} voxels on a side",
-                            def.name.text
-                        ),
-                    )),
+                    Err(e @ (TooLarge::Side(_) | TooLarge::Work(_))) => self.errors.push(
+                        def.name
+                            .error(ErrorCode::LimitExceeded, e.message(def.name.text)),
+                    ),
                     Err(TooLarge::Voxels(_)) => {
                         // As for voxel models: not told again past an earlier error.
                         if self.errors.found() == 0 {

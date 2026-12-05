@@ -208,15 +208,7 @@ impl Document {
             let variant = format!("{name}_s{seed}");
             let (model, tips) = tree
                 .grow(variant.clone(), seed, side, budget)
-                .map_err(|_| {
-                    Error::new(
-                        ErrorCode::LimitExceeded,
-                        format!(
-                            "Variant `{variant}` of tree `{name}` does not fit the limits of {side} voxels a side and {} voxels in all",
-                            limits.max_voxels
-                        ),
-                    )
-                })?;
+                .map_err(|e| Error::new(ErrorCode::LimitExceeded, e.message(&variant)))?;
             budget -= model.cells.len() as u64;
             trees.push(Tree {
                 name: variant,

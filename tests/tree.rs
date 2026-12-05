@@ -337,3 +337,34 @@ fn errors_name_their_place() {
     let e = Document::parse_with(&format!("{FOREST}{OAK}"), &limits).unwrap_err();
     assert_eq!(e.code, ErrorCode::LimitExceeded);
 }
+
+#[test]
+fn review_cases_thin_trunks_work_and_the_ground() {
+    // A thin square trunk still has wood in every layer, joined to its branch.
+    for text in [
+        "tree t palette=forest\n  trunk height=6 radius=0.5 segments=4 key=t\n",
+        "tree t palette=forest\n  trunk height=24 radius=2 taper=0 segments=4 key=t\n  branch levels=1 count=1 angle=0 length=0.5\n",
+    ] {
+        let d = doc(text);
+        let m = d.model("t").unwrap();
+        for y in 0..m.size()[2] {
+            assert!(
+                (0..m.size()[1]).any(|z| (0..m.size()[0]).any(|x| m.voxel(x, y, z).is_some())),
+                "{text}: layer {y}"
+            );
+        }
+        assert!(joined(m), "{text}");
+    }
+    // Many large parts in a small grid are refused before they are drawn.
+    let e = error(
+        "tree t palette=forest\n  trunk height=16 key=t\n  branch levels=4 count=8 angle=0 length=1\n  leaves style=blob size=100 keys=g\n",
+    );
+    assert_eq!(e.code, ErrorCode::LimitExceeded);
+    assert!(e.message.contains("test more than"), "{}", e.message);
+    // A tree without a trunk keeps its name: a model built on it is not unknown.
+    let errors = meshbox::check(&format!(
+        "{FOREST}tree bare palette=forest\n  leaves keys=g\nvoxels copy = bare:flip_x\n"
+    ));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, ErrorCode::Syntax);
+}

@@ -39,6 +39,8 @@ use crate::random::Random;
 /// The smallest radius of a branch, in voxels: a ball this wide around any point of a
 /// segment holds the voxel around that point, so a branch is joined face to face.
 pub(crate) const MIN_RADIUS: f64 = 0.9;
+/// The most voxel tests a tree's parts may make together, the trunk's once a side.
+pub(crate) const MAX_WORK: u64 = 1 << 26;
 /// The most branch tips a tree may have.
 pub(crate) const MAX_TIPS: u64 = 4096;
 /// Steps per degree of the angles turned: 1/64 degree.
@@ -101,6 +103,8 @@ pub(crate) enum TooLarge {
     Side(u64),
     /// It has more voxels than the limit, given.
     Voxels(u64),
+    /// Its parts test more voxels than [`MAX_WORK`].
+    Work(u64),
 }
 
 /// A segment of wood: a branch, round.
@@ -232,6 +236,10 @@ pub(crate) fn grow(
     let r = trunk.radii[0];
     let (mut lo, mut hi) = ([-r, 0.0, -r], [r, height, r]);
     let mut grow_box = |p: [f64; 3], r: f64| {
+        // A part wholly under the ground adds no voxel.
+        if p[1] + r < 0.0 {
+            return;
+        }
         for i in 0..3 {
             lo[i] = lo[i].min(p[i] - r);
             hi[i] = hi[i].max(p[i] + r);
@@ -257,8 +265,15 @@ pub(crate) fn grow(
     if count > max_voxels {
         return Err(TooLarge::Voxels(max_voxels));
     }
+    // Two bytes a voxel must fit in memory too, whatever the limits say.
+    let fits = usize::try_from(count)
+        .ok()
+        .and_then(|c| c.checked_mul(2))
+        .is_some_and(|bytes| bytes <= isize::MAX as usize);
+    if !fits {
+        return Err(TooLarge::Voxels(max_voxels));
+    }
     let [w, d, h] = size.map(|s| s as usize);
-    let mut cells = vec![0u16; w * d * h];
     let center = |i: usize, j: usize, k: usize| {
         [
             corner[0] + i as f64 + 0.5,
@@ -273,6 +288,39 @@ pub(crate) fn grow(
         (first, last as i64)
     };
     let index = |i: usize, j: usize, k: usize| (j * d + k) * w + i;
+    // The voxels each part tests, counted before any is: bounded, so that many large
+    // parts in a small grid cannot take long.
+    let span = |a: f64, b: f64, origin: f64, n: usize| {
+        let (first, last) = range(a, b, origin, n);
+        (last + 1 - first as i64).max(0) as u64
+    };
+    let cube = |c: [f64; 3], r: [f64; 3]| {
+        span(c[0] - r[0], c[0] + r[0], corner[0], w)
+            * span(c[1] - r[1], c[1] + r[1], 0.0, h)
+            * span(c[2] - r[2], c[2] + r[2], corner[2], d)
+    };
+    let mut work = cube(
+        [0.0, height / 2.0, 0.0],
+        [trunk.radii[0], height / 2.0, trunk.radii[0]],
+    ) * u64::from(spec.segments);
+    for b in &branches[1..] {
+        let r = b.radii[0].max(b.radii[1]);
+        let mid = mul(add(b.from, b.to), 0.5);
+        let half = sub(b.to, mid).map(|v| v.abs() + r);
+        work = work.saturating_add(cube(mid, half));
+    }
+    if let Some(l) = &spec.leaves {
+        for (tip, &r) in tips.iter().zip(&leaves) {
+            work = work.saturating_add(match l.style {
+                LeafStyle::Blob => cube(*tip, [r; 3]),
+                LeafStyle::Cards => cube(*tip, [0.5, r, r]) + cube(*tip, [r, r, 0.5]),
+            });
+        }
+    }
+    if work > MAX_WORK {
+        return Err(TooLarge::Work(MAX_WORK));
+    }
+    let mut cells = vec![0u16; w * d * h];
     // The trunk: a tapered prism.
     {
         let r = trunk.radii[0];
@@ -290,7 +338,7 @@ pub(crate) fn grow(
                     let radius = trunk.radii[0] + (trunk.radii[1] - trunk.radii[0]) * t;
                     let inside = normals
                         .iter()
-                        .all(|[c, s]| p[0] * c + p[2] * s <= radius * apothem);
+                        .all(|[c, s]| p[0] * c + p[2] * s <= (radius * apothem).max(MIN_RADIUS));
                     if inside {
                         cells[index(i, j, k)] = spec.trunk_key;
                     }
@@ -345,27 +393,34 @@ pub(crate) fn grow(
     const LEAF: u16 = u16::MAX;
     if let Some(l) = &spec.leaves {
         for (tip, &r) in tips.iter().zip(&leaves) {
-            let (x0, x1) = range(tip[0] - r, tip[0] + r, corner[0], w);
-            let (y0, y1) = range(tip[1] - r, tip[1] + r, 0.0, h);
-            let (z0, z1) = range(tip[2] - r, tip[2] + r, corner[2], d);
-            for j in each(y0, y1) {
-                for k in each(z0, z1) {
-                    for i in each(x0, x1) {
-                        let p = center(i, j, k);
-                        let off = sub(p, *tip);
-                        let leaf = match l.style {
-                            LeafStyle::Blob => dot(off, off) <= r * r,
-                            LeafStyle::Cards => {
-                                let thin = |v: f64| v > -0.5 && v <= 0.5;
-                                let wide = |v: f64| v.abs() <= r;
-                                wide(off[1])
-                                    && ((thin(off[0]) && wide(off[2]))
-                                        || (thin(off[2]) && wide(off[0])))
+            // A ball's box, or each card's.
+            let boxes: &[[f64; 3]] = match l.style {
+                LeafStyle::Blob => &[[r; 3]],
+                LeafStyle::Cards => &[[0.5, r, r], [r, r, 0.5]],
+            };
+            for half in boxes {
+                let (x0, x1) = range(tip[0] - half[0], tip[0] + half[0], corner[0], w);
+                let (y0, y1) = range(tip[1] - half[1], tip[1] + half[1], 0.0, h);
+                let (z0, z1) = range(tip[2] - half[2], tip[2] + half[2], corner[2], d);
+                for j in each(y0, y1) {
+                    for k in each(z0, z1) {
+                        for i in each(x0, x1) {
+                            let p = center(i, j, k);
+                            let off = sub(p, *tip);
+                            let leaf = match l.style {
+                                LeafStyle::Blob => dot(off, off) <= r * r,
+                                LeafStyle::Cards => {
+                                    let thin = |v: f64| v > -0.5 && v <= 0.5;
+                                    let wide = |v: f64| v.abs() <= r;
+                                    wide(off[1])
+                                        && ((thin(off[0]) && wide(off[2]))
+                                            || (thin(off[2]) && wide(off[0])))
+                                }
+                            };
+                            let cell = &mut cells[index(i, j, k)];
+                            if leaf && *cell == 0 {
+                                *cell = LEAF;
                             }
-                        };
-                        let cell = &mut cells[index(i, j, k)];
-                        if leaf && *cell == 0 {
-                            *cell = LEAF;
                         }
                     }
                 }
@@ -436,6 +491,23 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
                 let at = (fraction * (n - 1) as f64 + threshold).floor() as usize;
                 *cell = leaves.keys[at.min(n - 1)];
             }
+        }
+    }
+}
+
+impl TooLarge {
+    /// Why the tree named `name` was not made.
+    pub(crate) fn message(self, name: &str) -> String {
+        match self {
+            TooLarge::Side(max) => {
+                format!("Tree `{name}` grows more than the limit of {max} voxels on a side")
+            }
+            TooLarge::Voxels(max) => {
+                format!("Tree `{name}` grows more voxels than the {max} left of the limit")
+            }
+            TooLarge::Work(max) => format!(
+                "Tree `{name}` has parts that together test more than {max} voxels; make fewer or smaller branches or leaves"
+            ),
         }
     }
 }

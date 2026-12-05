@@ -16,7 +16,8 @@ pub(crate) struct TreeDef<'a> {
     pub seed: u64,
     /// The keys are 0 until resolved.
     pub spec: TreeSpec,
-    pub trunk_key: Token<'a>,
+    /// `None` when the trunk line is missing or malformed: the tree is not made.
+    pub trunk_key: Option<Token<'a>>,
     pub branch_key: Option<Token<'a>>,
     /// Each leaf key, a token of one character.
     pub leaf_keys: Vec<Token<'a>>,
@@ -174,15 +175,14 @@ impl<'a> Parser<'a, '_> {
                 self.errors.push(e);
             }
         }
-        let Some(trunk_key) = trunk_key else {
-            if self.errors.found() == found {
-                self.errors.push(name.error(
-                    ErrorCode::Syntax,
-                    format!("Tree `{}` needs a `trunk height=H key=K` line", name.text),
-                ));
-            }
-            return Ok(());
-        };
+        // Without a trunk the tree is not made, but its name stays taken, so that a
+        // model built on it is not told it is unknown.
+        if trunk_key.is_none() && self.errors.found() == found {
+            self.errors.push(name.error(
+                ErrorCode::Syntax,
+                format!("Tree `{}` needs a `trunk height=H key=K` line", name.text),
+            ));
+        }
         let body_ok = self.errors.found() == found;
         self.models.push(ModelDef {
             name,

@@ -554,6 +554,8 @@ used as voxel models are. Sizes are in voxels.
 
 - `trunk height=H [radius=2] [taper=0.7] [segments=8] key=K` stands up from the
   origin, a prism of `segments` sides narrowing from `radius` to `radius * taper`.
+  Wood is never thinner than 0.9 voxels in radius, so that every part is joined to
+  the next face to face.
 - `branch [levels=2] [count=3] [angle=35] [length=0.6] [jitter=0] [key=K]` grows
   `count` branches from the tip of every branch of the level before (the trunk's for
   the first), `levels` times: each leans `angle` degrees from its parent, turned about
@@ -571,7 +573,8 @@ used as voxel models are. Sizes are in voxels.
 `Document::variants(name, n)` grows it from the `n` seeds `seed..seed + n` into a
 document of models named `NAME_sSEED`, and `Document::preview_grid_with` draws them
 in a grid, as `meshbox render --model NAME --variants N` does. A tree counts toward
-`max_voxels` as a voxel model does, and its sides toward `max_voxel_side`.
+`max_voxels` as a voxel model does, and its sides toward `max_voxel_side`; a tree
+whose parts together test more than 2^26 voxels is refused before it is drawn.
 
 ### Imports
 
