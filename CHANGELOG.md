@@ -13,6 +13,17 @@
   seeds `seed..seed + n` as models `NAME_sSEED` (at most `MAX_VARIANTS`, 256);
   `Document::preview_grid_with` draws models' 3/4 views in a grid; and
   `meshbox render --model NAME --variants N` writes the variants and their grid.
+- Rock and bush generators (#30): the `rock` primitive (`size=`, `seed=`,
+  `roughness=`, `facets=low|medium`, `keys=` shaded bottom, sides and top) is a
+  displaced, subdivided icosahedron stretched to fill its size, flat-shaded and
+  watertight; `rock NAME palette=P ...` is a model of one. `bush NAME palette=P
+  size=WxDxH keys=...` grows a voxel blob of seeded noise inside a low ellipsoid,
+  shaded by height (`dither=`), with seeded `flowers=` on `density` in 100 of its
+  surface voxels. Both algorithms are pinned and documented in `src/generate/`, and
+  both have variants (`Document::variants`, `render --variants`).
+- Breaking, unreleased: `Tree` is now `Generated`, with `kind()` (`"tree"`, `"bush"`
+  or `"rock"`), and `Document::trees` and `Document::tree` are
+  `Document::generators` and `Document::generator`.
 
 ## 0.3.0 (2026-12-05)
 

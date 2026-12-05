@@ -76,9 +76,9 @@ fn the_same_seed_gives_the_same_bytes_and_two_seeds_differ() {
     assert_eq!(doc(OAK).mesh("oak").unwrap(), d.mesh("oak").unwrap());
     let other = doc(&OAK.replace("seed=12", "seed=13"));
     assert_ne!(other.mesh("oak").unwrap(), d.mesh("oak").unwrap());
-    let tree = d.tree("oak").unwrap();
+    let tree = d.generator("oak").unwrap();
     assert_eq!((tree.name(), tree.seed()), ("oak", 12));
-    assert_eq!(d.trees().len(), 1);
+    assert_eq!(d.generators().len(), 1);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn trees_have_count_to_the_levels_tips_each_in_its_leaves() {
             "tree t palette=forest seed=7\n  trunk height=16 radius=2 key=t\n  branch levels={levels} count={count} angle=40 length=0.7 jitter=30\n  leaves size=5 keys=g,G\n"
         );
         let d = doc(&text);
-        let tree = d.tree("t").unwrap();
+        let tree = d.generator("t").unwrap();
         let model = d.model("t").unwrap();
         assert_eq!(
             tree.tips().len(),
@@ -135,7 +135,7 @@ fn trees_have_count_to_the_levels_tips_each_in_its_leaves() {
     }
     // Without a branch line, one tip: the trunk's top.
     let d = doc("tree t palette=forest\n  trunk height=10 key=t\n");
-    let tree = d.tree("t").unwrap();
+    let tree = d.generator("t").unwrap();
     assert_eq!(tree.tips().len(), 1);
     let model = d.model("t").unwrap();
     assert_eq!(model.size()[2], 10);
@@ -162,7 +162,7 @@ fn leaves_shade_from_low_to_high_and_cards_cross() {
         "tree t palette=forest\n  trunk height=6 radius=1 key=t\n  leaves style=cards size=6 keys=g\n",
     );
     let m = d.model("t").unwrap();
-    let tip = d.tree("t").unwrap().tips()[0].map(|v| v.floor() as u32);
+    let tip = d.generator("t").unwrap().tips()[0].map(|v| v.floor() as u32);
     let leaves = m.solid_count()
         - (0..m.size()[2])
             .map(|y| {
@@ -192,7 +192,7 @@ fn variants_grow_the_seeds_after_the_tree_s() {
         v.mesh("oak_s13").unwrap(),
         doc(&OAK.replace("seed=12", "seed=13")).mesh("oak").unwrap()
     );
-    assert_eq!(v.tree("oak_s14").unwrap().seed(), 14);
+    assert_eq!(v.generator("oak_s14").unwrap().seed(), 14);
     assert_eq!(v.palettes(), d.palettes());
     // Seeds wrap.
     let top = doc(&OAK.replace("seed=12", &format!("seed={}", u64::MAX)));

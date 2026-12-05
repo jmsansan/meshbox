@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::document::Document;
 use crate::error::Errors;
-use crate::generate::Tree;
 use crate::generate::tree::TooLarge;
+use crate::generate::{Generated, Spec};
 use crate::palette::Palette;
 use crate::voxel::VoxelModel;
 use crate::{Color, Error, ErrorCode, Limits, Position};
@@ -24,7 +24,8 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain` or `tree`";
+const DIRECTIVES: &str =
+    "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock` or `bush`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -187,8 +188,8 @@ struct ModelDef<'a> {
     levels: Vec<(u32, Vec<(usize, Token<'a>)>)>,
     /// Whether its levels and rows had no error: only then is the model made.
     body_ok: bool,
-    /// For a `tree`, its parameters: the model is grown rather than written.
-    tree: Option<tree::TreeDef<'a>>,
+    /// For a `tree` or a `bush`, its parameters: the model is grown rather than written.
+    generator: Option<tree::GenDef<'a>>,
 }
 
 struct Parser<'a, 'l> {
@@ -477,6 +478,8 @@ impl<'a> Parser<'a, '_> {
             "grid" => self.grid(node),
             "terrain" => self.terrain(node),
             "tree" => self.tree(node),
+            "rock" => self.rock_model(node),
+            "bush" => self.bush(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -923,7 +926,7 @@ impl<'a> Parser<'a, '_> {
             unit,
             levels,
             body_ok: self.errors.found() == found,
-            tree: None,
+            generator: None,
         });
         self.order.push(Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -1008,7 +1011,7 @@ impl<'a> Parser<'a, '_> {
         }
         let written: HashSet<&str> = self.palettes.iter().map(|d| d.name.text).collect();
         let mut voxel_models: Vec<Option<VoxelModel>> = vec![None; self.models.len()];
-        let mut trees: Vec<Tree> = Vec::new();
+        let mut generated: Vec<Generated> = Vec::new();
         for (def_index, def) in self.models.iter().enumerate() {
             if repeated.contains(&Def::Voxels(def_index)) {
                 continue;
@@ -1039,7 +1042,8 @@ impl<'a> Parser<'a, '_> {
             let keys: Vec<char> = palette.keys.iter().map(|&(k, _)| k).collect();
             let slots: HashMap<char, usize> =
                 keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
-            if let Some(t) = &def.tree {
+            if let Some(g) = &def.generator {
+                let what = g.kind();
                 let mut ok = true;
                 let mut look = |token: Token| -> u16 {
                     let key = token.text.chars().next().unwrap_or('.');
@@ -1049,7 +1053,7 @@ impl<'a> Parser<'a, '_> {
                             self.errors.push(token.error(
                                 ErrorCode::InvalidArgument,
                                 format!(
-                                    "Key `{key}` is fully transparent; a tree's keys are visible"
+                                    "Key `{key}` is fully transparent; a {what}'s keys are visible"
                                 ),
                             ));
                             ok = false;
@@ -1065,21 +1069,32 @@ impl<'a> Parser<'a, '_> {
                         }
                     }
                 };
-                let mut spec = t.spec.clone();
-                spec.trunk_key = t.trunk_key.map_or(0, &mut look);
-                spec.branch_key = match t.branch_key {
-                    Some(k) => look(k),
-                    None => spec.trunk_key,
+                let (seed, spec) = match g {
+                    tree::GenDef::Tree(t) => {
+                        let mut spec = t.spec.clone();
+                        spec.trunk_key = t.trunk_key.map_or(0, &mut look);
+                        spec.branch_key = match t.branch_key {
+                            Some(k) => look(k),
+                            None => spec.trunk_key,
+                        };
+                        if let Some(leaves) = &mut spec.leaves {
+                            leaves.keys = t.leaf_keys.iter().map(|&k| look(k)).collect();
+                        }
+                        (t.seed, Spec::Tree(spec))
+                    }
+                    tree::GenDef::Bush(b) => {
+                        let mut spec = b.spec.clone();
+                        spec.keys = b.keys.iter().map(|&k| look(k)).collect();
+                        spec.flowers = b.flowers.iter().map(|&k| look(k)).collect();
+                        (b.seed, Spec::Bush(spec))
+                    }
                 };
-                if let Some(leaves) = &mut spec.leaves {
-                    leaves.keys = t.leaf_keys.iter().map(|&k| look(k)).collect();
-                }
                 if !ok || !def.body_ok {
                     continue;
                 }
-                let tree = Tree {
+                let made = Generated {
                     name: def.name.text.to_owned(),
-                    seed: t.seed,
+                    seed,
                     spec,
                     tips: Vec::new(),
                     palette: p,
@@ -1088,28 +1103,27 @@ impl<'a> Parser<'a, '_> {
                 };
                 let budget = self.limits.max_voxels.saturating_sub(self.voxels);
                 let side = self.limits.max_voxel_side.min(MAX_EXACT_SIDE);
-                match tree.grow(tree.name.clone(), t.seed, side, budget) {
-                    Ok((model, tips)) => {
+                match made.grow(made.name.clone(), seed, side, budget) {
+                    Some(Ok((model, tips))) => {
                         self.voxels += model.cells.len() as u64;
                         voxel_models[def_index] = Some(model);
-                        trees.push(Tree { tips, ..tree });
+                        generated.push(Generated { tips, ..made });
                     }
-                    Err(e @ (TooLarge::Side(_) | TooLarge::Work(_))) => self.errors.push(
+                    Some(Err(e @ (TooLarge::Side(_) | TooLarge::Work(_)))) => self.errors.push(
                         def.name
                             .error(ErrorCode::LimitExceeded, e.message(def.name.text)),
                     ),
-                    Err(TooLarge::Voxels(_)) => {
-                        // As for voxel models: not told again past an earlier error.
-                        if self.errors.found() == 0 {
-                            self.errors.push(def.name.error(
+                    // As for voxel models: not told again past an earlier error.
+                    Some(Err(TooLarge::Voxels(_))) if self.errors.found() == 0 => {
+                        self.errors.push(def.name.error(
                                 ErrorCode::LimitExceeded,
                                 format!(
-                                    "With tree `{}`, the document has more voxels than the limit of {}",
+                                    "With {what} `{}`, the document has more voxels than the limit of {}",
                                     def.name.text, self.limits.max_voxels
                                 ),
                             ));
-                        }
                     }
+                    Some(Err(TooLarge::Voxels(_))) | None => {}
                 }
                 continue;
             }
@@ -1205,13 +1219,44 @@ impl<'a> Parser<'a, '_> {
             &grids,
             &made,
         );
+        // Each `rock` model made is generated too, seeded by its rock.
+        for def in self.shape_models.iter().filter(|d| d.rock) {
+            let Some(m) = shape_models.iter().find(|m| m.name == def.name.text) else {
+                continue;
+            };
+            let Some(seed) = m.shapes.iter().find_map(|s| match s.kind {
+                crate::primitive::Kind::Rock { seed, .. } => Some(seed),
+                _ => None,
+            }) else {
+                continue;
+            };
+            generated.push(Generated {
+                name: m.name.clone(),
+                seed,
+                spec: Spec::Rock,
+                tips: Vec::new(),
+                palette: m.palette,
+                unit: m.unit,
+                keys: m.keys.clone(),
+            });
+        }
+        // In definition order.
+        let names: Vec<&str> = order
+            .iter()
+            .map(|&e| match e {
+                crate::document::Entry::Voxels(i) => models[i].name.as_str(),
+                crate::document::Entry::Shapes(i) => shape_models[i].name.as_str(),
+                crate::document::Entry::Terrain(_) => "",
+            })
+            .collect();
+        generated.sort_by_key(|g| names.iter().position(|n| *n == g.name));
         Document {
             palettes: kept,
             models,
             shape_models,
             terrains: terrains.into_iter().flatten().collect(),
             order,
-            trees,
+            generated,
         }
     }
 

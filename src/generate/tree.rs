@@ -426,7 +426,7 @@ pub(crate) fn grow(
                 }
             }
         }
-        shade(&mut cells, [w, d, h], l);
+        shade(&mut cells, [w, d, h], &l.keys, l.dither);
     }
     let origin = [-corner[0] as f32, 0.0, -corner[2] as f32];
     let tips = tips
@@ -461,8 +461,9 @@ fn each(first: usize, last: i64) -> impl Iterator<Item = usize> {
 const BAYER2: [[u32; 2]; 2] = [[0, 2], [3, 1]];
 const BAYER4: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
-/// Gives the leaf voxels (marked `u16::MAX`) their keys by height.
-fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
+/// Gives the leaf voxels (marked `u16::MAX`) their `keys` by height, dithered with a
+/// Bayer matrix of side `dither` (2 or 4) or not (0).
+pub(crate) fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], keys: &[u16], dither: u32) {
     let layer = w * d;
     let rows: Vec<usize> = (0..h)
         .filter(|&j| cells[j * layer..(j + 1) * layer].contains(&u16::MAX))
@@ -470,7 +471,7 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
     let (Some(&low), Some(&high)) = (rows.first(), rows.last()) else {
         return;
     };
-    let n = leaves.keys.len();
+    let n = keys.len();
     for j in low..=high {
         let fraction = if high == low {
             0.0
@@ -483,13 +484,13 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
                 if *cell != u16::MAX {
                     continue;
                 }
-                let threshold = match leaves.dither {
+                let threshold = match dither {
                     2 => (f64::from(BAYER2[(k + j) % 2][(i + j) % 2]) + 0.5) / 4.0,
                     4 => (f64::from(BAYER4[(k + j) % 4][(i + j) % 4]) + 0.5) / 16.0,
                     _ => 0.5,
                 };
                 let at = (fraction * (n - 1) as f64 + threshold).floor() as usize;
-                *cell = leaves.keys[at.min(n - 1)];
+                *cell = keys[at.min(n - 1)];
             }
         }
     }

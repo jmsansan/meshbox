@@ -41,7 +41,7 @@ pub use document::{
     check_with_loader,
 };
 pub use error::{Error, ErrorCode, Position, Result};
-pub use generate::Tree;
+pub use generate::Generated;
 pub use image::{Color, Image};
 pub use limits::Limits;
 pub use mesh::{Bounds, Mesh, MeshStats};
