@@ -6,6 +6,7 @@ mod import;
 pub(crate) mod lex;
 mod shapes;
 mod terrain;
+mod tree;
 
 use import::Files;
 pub(crate) use import::Loader;
@@ -14,6 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::document::Document;
 use crate::error::Errors;
+use crate::generate::Tree;
+use crate::generate::tree::TooLarge;
 use crate::palette::Palette;
 use crate::voxel::VoxelModel;
 use crate::{Color, Error, ErrorCode, Limits, Position};
@@ -21,7 +24,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid` or `terrain`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain` or `tree`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -184,6 +187,8 @@ struct ModelDef<'a> {
     levels: Vec<(u32, Vec<(usize, Token<'a>)>)>,
     /// Whether its levels and rows had no error: only then is the model made.
     body_ok: bool,
+    /// For a `tree`, its parameters: the model is grown rather than written.
+    tree: Option<tree::TreeDef<'a>>,
 }
 
 struct Parser<'a, 'l> {
@@ -471,6 +476,7 @@ impl<'a> Parser<'a, '_> {
             "model" => self.shape_model(node),
             "grid" => self.grid(node),
             "terrain" => self.terrain(node),
+            "tree" => self.tree(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -917,6 +923,7 @@ impl<'a> Parser<'a, '_> {
             unit,
             levels,
             body_ok: self.errors.found() == found,
+            tree: None,
         });
         self.order.push(Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -1001,6 +1008,7 @@ impl<'a> Parser<'a, '_> {
         }
         let written: HashSet<&str> = self.palettes.iter().map(|d| d.name.text).collect();
         let mut voxel_models: Vec<Option<VoxelModel>> = vec![None; self.models.len()];
+        let mut trees: Vec<Tree> = Vec::new();
         for (def_index, def) in self.models.iter().enumerate() {
             if repeated.contains(&Def::Voxels(def_index)) {
                 continue;
@@ -1031,6 +1039,83 @@ impl<'a> Parser<'a, '_> {
             let keys: Vec<char> = palette.keys.iter().map(|&(k, _)| k).collect();
             let slots: HashMap<char, usize> =
                 keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+            if let Some(t) = &def.tree {
+                let mut ok = true;
+                let mut look = |token: Token| -> u16 {
+                    let key = token.text.chars().next().unwrap_or('.');
+                    match slots.get(&key) {
+                        Some(&i) if palette.keys[i].1.a > 0 => i as u16 + 1,
+                        Some(_) => {
+                            self.errors.push(token.error(
+                                ErrorCode::InvalidArgument,
+                                format!(
+                                    "Key `{key}` is fully transparent; a tree's keys are visible"
+                                ),
+                            ));
+                            ok = false;
+                            0
+                        }
+                        None => {
+                            self.errors.push(token.error(
+                                ErrorCode::UnknownName,
+                                format!("Key `{key}` is not in palette `{}`", palette.name),
+                            ));
+                            ok = false;
+                            0
+                        }
+                    }
+                };
+                let mut spec = t.spec.clone();
+                spec.trunk_key = look(t.trunk_key);
+                spec.branch_key = match t.branch_key {
+                    Some(k) => look(k),
+                    None => spec.trunk_key,
+                };
+                if let Some(leaves) = &mut spec.leaves {
+                    leaves.keys = t.leaf_keys.iter().map(|&k| look(k)).collect();
+                }
+                if !ok || !def.body_ok {
+                    continue;
+                }
+                let tree = Tree {
+                    name: def.name.text.to_owned(),
+                    seed: t.seed,
+                    spec,
+                    tips: Vec::new(),
+                    palette: p,
+                    unit: def.unit,
+                    keys,
+                };
+                let budget = self.limits.max_voxels.saturating_sub(self.voxels);
+                let side = self.limits.max_voxel_side.min(MAX_EXACT_SIDE);
+                match tree.grow(tree.name.clone(), t.seed, side, budget) {
+                    Ok((model, tips)) => {
+                        self.voxels += model.cells.len() as u64;
+                        voxel_models[def_index] = Some(model);
+                        trees.push(Tree { tips, ..tree });
+                    }
+                    Err(TooLarge::Side(max)) => self.errors.push(def.name.error(
+                        ErrorCode::LimitExceeded,
+                        format!(
+                            "Tree `{}` grows more than the limit of {max} voxels on a side",
+                            def.name.text
+                        ),
+                    )),
+                    Err(TooLarge::Voxels(_)) => {
+                        // As for voxel models: not told again past an earlier error.
+                        if self.errors.found() == 0 {
+                            self.errors.push(def.name.error(
+                                ErrorCode::LimitExceeded,
+                                format!(
+                                    "With tree `{}`, the document has more voxels than the limit of {}",
+                                    def.name.text, self.limits.max_voxels
+                                ),
+                            ));
+                        }
+                    }
+                }
+                continue;
+            }
             let [w, d, _] = def.size;
             let count: u64 = def.size.iter().map(|&s| u64::from(s)).product();
             let total = self.voxels.saturating_add(count);
@@ -1129,6 +1214,7 @@ impl<'a> Parser<'a, '_> {
             shape_models,
             terrains: terrains.into_iter().flatten().collect(),
             order,
+            trees,
         }
     }
 

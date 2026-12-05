@@ -12,6 +12,7 @@
 
 mod document;
 mod error;
+mod generate;
 mod gltf;
 mod image;
 #[allow(dead_code)]
@@ -36,9 +37,11 @@ mod transform;
 mod voxel;
 
 pub use document::{
-    Document, Export, GlbNode, check, check_file_with_loader, check_with, check_with_loader,
+    Document, Export, GlbNode, MAX_VARIANTS, check, check_file_with_loader, check_with,
+    check_with_loader,
 };
 pub use error::{Error, ErrorCode, Position, Result};
+pub use generate::Tree;
 pub use image::{Color, Image};
 pub use limits::Limits;
 pub use mesh::{Bounds, Mesh, MeshStats};

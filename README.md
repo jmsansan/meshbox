@@ -52,7 +52,8 @@ its heights for a physics engine.
 | Procedural heights: seeded noise and edits | Available |
 | Terrain painting: rules, paths, water and dithered borders | Available |
 | Terrain chunks and heights for physics | Available |
-| Seeded generators and scattering | Planned (0.4) |
+| Seeded tree generator with variants | Available |
+| Rock and bush generators, scattering over terrain | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
 
@@ -528,6 +529,50 @@ cell along one diagonal and the mesh along the shorter one, so the two agree at 
 corners but may differ between them. `meshbox render` writes the heights as
 `terrain-NAME.heights`, little-endian `f32`, described in `meshbox.json`.
 
+### Trees
+
+```meshbox
+palette forest
+  t #5a3a22
+  T #7a5232
+  g #2f5e2a
+  G #4f8a3a
+  h #7fb24e
+
+tree oak palette=forest seed=12 unit=0.0625
+  trunk   height=24 radius=3 taper=0.6 key=t segments=6
+  branch  levels=2 count=3 angle=35 length=0.6 jitter=20 key=T
+  leaves  style=blob size=10 keys=g,G,h dither=bayer4
+```
+
+`tree NAME palette=P [seed=0] [unit=1/16]` grows a voxel model from a few
+parameters and a seed: the same seed gives the same tree on every platform and in
+every later 0.x version (a change is a breaking change noted in the CHANGELOG), and
+other seeds give a family of variants. The model is a voxel model like any other,
+named `NAME`, its origin at the trunk's foot: it exports, previews, derives and is
+used as voxel models are. Sizes are in voxels.
+
+- `trunk height=H [radius=2] [taper=0.7] [segments=8] key=K` stands up from the
+  origin, a prism of `segments` sides narrowing from `radius` to `radius * taper`.
+- `branch [levels=2] [count=3] [angle=35] [length=0.6] [jitter=0] [key=K]` grows
+  `count` branches from the tip of every branch of the level before (the trunk's for
+  the first), `levels` times: each leans `angle` degrees from its parent, turned about
+  it by evenly spaced angles plus a seeded jitter of up to `jitter` degrees either
+  way, `length` times as long, narrowing by `taper`. There are `count^levels` tips,
+  at most 4096. Its key is the trunk's unless given.
+- `leaves [style=blob] [size=8] keys=K,K,... [dither=none]` puts leaves at every
+  tip (the trunk's top without branches): `style=blob` a ball `size` across, give or
+  take a seeded 15%, the blocky foliage of pixelated 3D; `style=cards` two crossed
+  slabs a voxel thick and `size` wide. Leaf voxels are shaded across `keys` by height,
+  from the lowest to the highest, with `dither=bayer2` or `bayer4` an ordered dither
+  between them. Leaves fill only the voxels the wood leaves empty.
+
+`Document::tree(name)` gives its seed and the tips of its branches;
+`Document::variants(name, n)` grows it from the `n` seeds `seed..seed + n` into a
+document of models named `NAME_sSEED`, and `Document::preview_grid_with` draws them
+in a grid, as `meshbox render --model NAME --variants N` does. A tree counts toward
+`max_voxels` as a voxel model does, and its sides toward `max_voxel_side`.
+
 ### Imports
 
 ```text
@@ -622,7 +667,7 @@ glb files from text compiled into the program and builds for
 
 ```text
 meshbox check <file> [--json]
-meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
+meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>] [--json]
 ```
 
 - `check` prints each diagnostic as `file:line:column: error[code]: message` on
@@ -642,6 +687,9 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
   fails, the files written before it stay and `written` lists them. `--scale` is the
   preview's pixels per voxel in the front, right and top views, 1 to 32 (default 8);
   the 3/4 view is drawn a quarter larger.
+  `--variants N` (1 to 256, with `--model`) renders the generated model grown from
+  `N` seeds instead: a glb for each, `NAME_sSEED`, and a preview of their 3/4 views
+  in a grid as near square as `N` makes, three by three for 9.
 - `<file>` may be `-` for standard input, whose imports are read relative to the
   current directory; a file's imports are read relative to the file.
 - Exit statuses: 0 success; 1 the file has errors, or what is asked of it cannot be
@@ -698,7 +746,7 @@ declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, 
 
 ## Limitations
 
-- Generators, scattering, animation and materials are planned (see the
+- Rock and bush generators, scattering, animation and materials are planned (see the
   table above). Rotations are whole degrees.
 - Faces are colors from the palette texture; there is no ambient occlusion or
   per-key material yet.

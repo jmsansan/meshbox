@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Seeded tree generator (#29): `tree NAME palette=P [seed=] [unit=]` with `trunk`
+  (height, radius, taper, segments, key), `branch` (levels, count, angle, length,
+  jitter, key) and `leaves` (`style=blob|cards`, size, keys shaded by height,
+  `dither=bayer2|bayer4`) lines grows a voxel model from the crate's random stream
+  (SplitMix64) and its own trigonometric series: the algorithm is pinned and
+  documented in `src/generate/tree.rs`, so the same seed gives the same voxels on
+  every platform and later 0.x version, and a change is noted here. `Document::trees`,
+  `Document::tree` and `Tree` (seed and branch tips); `Document::variants` grows the
+  seeds `seed..seed + n` as models `NAME_sSEED` (at most `MAX_VARIANTS`, 256);
+  `Document::preview_grid_with` draws models' 3/4 views in a grid; and
+  `meshbox render --model NAME --variants N` writes the variants and their grid.
+
 ## 0.3.0 (2026-12-05)
 
 Terrain from heightmaps.

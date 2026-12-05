@@ -102,12 +102,12 @@ fn crease(token: Token) -> Parsed<u32> {
 }
 
 /// Options of a primitive line: `key=value` words after the kind.
-struct Options<'a> {
-    pairs: Vec<(Token<'a>, Token<'a>)>,
+pub(super) struct Options<'a> {
+    pub(super) pairs: Vec<(Token<'a>, Token<'a>)>,
 }
 
 impl<'a> Options<'a> {
-    fn new(tokens: &[Token<'a>]) -> Parsed<Self> {
+    pub(super) fn new(tokens: &[Token<'a>]) -> Parsed<Self> {
         let mut pairs: Vec<(Token<'a>, Token<'a>)> = Vec::new();
         for &token in tokens {
             let Some((key, value)) = token.text.split_once('=').filter(|(k, _)| !k.is_empty())
@@ -136,7 +136,7 @@ impl<'a> Options<'a> {
         Ok(Self { pairs })
     }
 
-    fn take(&mut self, key: &str) -> Option<Token<'a>> {
+    pub(super) fn take(&mut self, key: &str) -> Option<Token<'a>> {
         let i = self.pairs.iter().position(|(k, _)| k.text == key)?;
         Some(self.pairs.remove(i).1)
     }

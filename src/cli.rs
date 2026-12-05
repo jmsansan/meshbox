@@ -17,9 +17,12 @@ meshbox: low-poly and voxel 3D as plain text
 Usage:
   meshbox check <file> [--json]
       Validate a file and print its diagnostics.
-  meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
+  meshbox render <file> --out <dir> [--scale <n>] [--model <name>]
+                 [--variants <n>] [--json]
       Validate a file, then write model-<name>.glb for each model (or only
-      --model), palette.png, preview.png and meshbox.json to <dir>.
+      --model), palette.png, preview.png and meshbox.json to <dir>. With
+      --variants, render the --model generator grown from <n> seeds instead,
+      its preview a grid of them.
 
 <file> may be `-` for standard input; its imports are then read relative to
 the current directory.
@@ -29,6 +32,7 @@ Options:
   --out <dir>   Directory for output files; created if missing.
   --scale <n>   Pixels per voxel in the preview, 1..=32 (default 8).
   --model <n>   Write only this model's glb and preview.
+  --variants <n> Render <n> seeds of the generated --model, 1..=256.
   -h, --help    Print this help.
   -V, --version Print the version.
 
@@ -48,6 +52,8 @@ struct Options {
     out: Option<PathBuf>,
     scale: u32,
     model: Option<String>,
+    /// `--variants N`: render the `--model` generator's seeds instead.
+    variants: Option<u32>,
     json: bool,
 }
 
@@ -94,7 +100,7 @@ pub fn has_flag<'a>(args: impl IntoIterator<Item = Option<&'a str>>, flags: &[&s
             Some("--model") if render => {
                 args.next();
             }
-            Some("--out" | "--scale") if render => {
+            Some("--out" | "--scale" | "--variants") if render => {
                 if args
                     .peek()
                     .is_some_and(|next| !next.is_some_and(|n| n.starts_with("--")))
@@ -133,6 +139,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut out = None;
     let mut scale = None;
     let mut model = None;
+    let mut variants = None;
     let mut json = false;
     while let Some(arg) = iter.next() {
         // An option is not a value: `--out --json` is missing the directory.
@@ -161,6 +168,17 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                     .ok_or_else(|| format!("--scale is 1 to 32, not `{text}`"))?;
                 scale = Some(n);
             }
+            "--variants" if command == "render" => {
+                let text = value("--variants")?;
+                let n: u32 = text
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=meshbox::MAX_VARIANTS).contains(n))
+                    .ok_or_else(|| {
+                        format!("--variants is 1 to {}, not `{text}`", meshbox::MAX_VARIANTS)
+                    })?;
+                variants = Some(n);
+            }
             // Any name may follow, `--draft` included.
             "--model" if command == "render" => {
                 model = Some(iter.next().cloned().ok_or("--model needs a value")?);
@@ -182,12 +200,16 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     if command == "render" && out.is_none() {
         return Err("render needs --out <dir>".to_owned());
     }
+    if variants.is_some() && model.is_none() {
+        return Err("--variants needs --model <name>, the generated model".to_owned());
+    }
     Ok(Options {
         command,
         file,
         out,
         scale: scale.unwrap_or(PreviewOptions::default().scale),
         model,
+        variants,
         json,
     })
 }
@@ -490,7 +512,19 @@ fn render(
     inputs: &[PathBuf],
 ) -> Result<Vec<PathBuf>, (Error, u8, Vec<PathBuf>)> {
     let invalid = |e: Error| (e, EXIT_INVALID, Vec::new());
+    // With `--variants`, the document rendered is the generator's seeds.
+    let grown;
+    let (document, columns) = match (options.variants, &options.model) {
+        (Some(n), Some(name)) => {
+            grown = document.variants_with(name, n, limits).map_err(invalid)?;
+            // A square grid, or as near one as `n` makes.
+            let columns = (1..=n).find(|c| c * c >= n).unwrap_or(1);
+            (&grown, Some(columns))
+        }
+        _ => (document, None),
+    };
     let names: Vec<&str> = match &options.model {
+        _ if columns.is_some() => document.model_names(),
         Some(name) => {
             if !document.model_names().contains(&name.as_str()) {
                 return Err(invalid(Error::new(
@@ -523,9 +557,11 @@ fn render(
         scale: options.scale,
         grid: true,
     };
-    let preview = document
-        .preview_models_with(&names, &preview_options, limits)
-        .map_err(invalid)?;
+    let preview = match columns {
+        Some(c) => document.preview_grid_with(&names, c, &preview_options, limits),
+        None => document.preview_models_with(&names, &preview_options, limits),
+    }
+    .map_err(invalid)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let palette = match export.palette_png() {
         Some(png) => png.to_vec(),
