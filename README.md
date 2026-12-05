@@ -521,8 +521,11 @@ are bounded by `max_terrain_side`.
 
 `Document::terrain_heights(name)` returns its corner heights as a `HeightGrid`:
 `rows` along Z and `columns` along X, row-major from the back left corner, with the
-field's size in meters as `scale`. That is the order and orientation of Rapier's
-`HeightField`, centered where the mesh is; `meshbox render` writes the heights as
+field's size in meters as `scale`. Its rows and columns are those of Rapier's
+`HeightField`, centered where the mesh is. Rapier's matrix stores them column-major,
+so build it from rows, as `HeightGrid`'s example shows. Its collider splits every
+cell along one diagonal and the mesh along the shorter one, so the two agree at the
+corners but may differ between them. `meshbox render` writes the heights as
 `terrain-NAME.heights`, little-endian `f32`, described in `meshbox.json`.
 
 ### Imports
@@ -634,7 +637,7 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
   materials and, for a composed model or a chunked terrain, its glb nodes and, for a
   terrain, its heights file, as
   [docs/meshbox-json.md](docs/meshbox-json.md) documents. `--model`
-  limits the glb files, the preview and the manifest to one model. Nothing is
+  limits the glb files, the heights, the preview and the manifest to one model. Nothing is
   written when the file has errors or an output does not fit the limits; if a write
   fails, the files written before it stay and `written` lists them. `--scale` is the
   preview's pixels per voxel in the front, right and top views, 1 to 32 (default 8);
@@ -675,8 +678,8 @@ and, for an error in an imported file, that file's name. The codes and their JSO
 `Limits` bounds the work any input can cause. The functions with `_with` in their
 names take one, and the others (`Document::parse`, `check` and so on) use the
 defaults, which suit hand-written files and untrusted input. Parsing takes memory in
-proportion to the text and to the voxels models declare, which `max_text_bytes` and
-`max_voxels` bound, and keeps the first 1000 errors by position.
+proportion to the text, to the voxels models declare and to the corners terrains
+declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, and keeps the first 1000 errors by position.
 
 | Limit | Default | Bounds |
 | --- | --- | --- |
