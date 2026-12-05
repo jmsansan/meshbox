@@ -306,7 +306,8 @@ impl Terrain {
         let h = |dx: usize, dz: usize| f64::from(self.h(x + dx, z + dz));
         let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
         let top = self.top(x, z);
-        let main = self.main_diagonal(x, z);
+        // A terraced top is split along the main diagonal, as undithered.
+        let main = terraced || self.main_diagonal(x, z);
         // `a * (1 - t) + b * t`: exactly `a` and `b` at the ends.
         let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
         let normals = if self.style == TerrainStyle::Smooth {
@@ -322,19 +323,19 @@ impl Terrain {
         let point = |i: u32, j: u32| -> ([f32; 3], [f32; 3]) {
             let (u, v) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
             // On the cell's own two triangles, so that splitting it keeps its surface:
-            // computed in `f64` and rounded once, exact at the corners.
+            // weights of its corners in `f64`, rounded once, exact at the corners.
             let y = if terraced {
                 f64::from(top)
             } else if main {
                 if u >= v {
-                    h00 + (h10 - h00) * u + (h11 - h10) * v
+                    (1.0 - u) * h00 + (u - v) * h10 + v * h11
                 } else {
-                    h00 + (h01 - h00) * v + (h11 - h01) * u
+                    (1.0 - v) * h00 + (v - u) * h01 + u * h11
                 }
             } else if u + v <= 1.0 {
-                h00 + (h10 - h00) * u + (h01 - h00) * v
+                (1.0 - u - v) * h00 + u * h10 + v * h01
             } else {
-                h11 + (h01 - h11) * (1.0 - u) + (h10 - h11) * (1.0 - v)
+                (1.0 - v) * h10 + (1.0 - u) * h01 + (u + v - 1.0) * h11
             } as f32;
             let (uf, vf) = (u as f32, v as f32);
             let normal = match normals {

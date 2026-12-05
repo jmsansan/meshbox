@@ -266,3 +266,20 @@ fn review_of_26_order_surface_falloff_and_bounds() {
     // The front view is as tall as the water is high: 10 cells at 4 pixels.
     assert!(image.height() > 40, "{}", image.height());
 }
+
+#[test]
+fn dithered_cells_keep_their_corners_exactly() {
+    // A corner far smaller than its neighbors stays itself in a dithered cell.
+    let d = doc(
+        "terrain t 2x1 palette=p\n  set at=0,0 to=1\n  set at=1,0 to=0.0000000001\n  paint\n    gr\n  borders dither=bayer4\n",
+    );
+    let mesh = d.mesh("t").unwrap();
+    let corner = mesh
+        .positions
+        .iter()
+        .filter(|p| p[0] == 0.0 && p[2] == -0.5)
+        .map(|p| p[1])
+        .collect::<Vec<_>>();
+    assert!(!corner.is_empty());
+    assert!(corner.iter().all(|&y| y == 0.000_000_000_1), "{corner:?}");
+}
