@@ -226,3 +226,22 @@ palette props_frost from=props
   g #d8e4ee
 
 model chest_frost = chest:recolor(props_frost)
+
+palette ground
+  g #5f9e45   ; grass
+  G #86bd5a   ; grass, lit
+  d #7a5a36   ; earth
+  s #d8c38c   ; path sand
+  w #3d85c6b0 ; water
+
+; A meadow of 64 by 64 cells a quarter meter wide: noise hills, a flattened plot
+; for the cottage, a path to it, a pond, and dithered borders, in 16-cell chunks.
+terrain meadow 64x64 cell=0.25 palette=ground key=g chunk=16 skirt=0.5
+  noise   cell=16 octaves=3 roughness=45 seed=7 range=0..2.5
+  flatten at=20,20 radius=7 to=1
+  lower   at=46,44 radius=12 by=2.2
+  rule    key=G height>1.6
+  rule    key=d slope>45
+  path    key=s width=3 points=20,24 22,36 30,50 34,63
+  water   level=0.25 key=w
+  borders dither=bayer4

@@ -787,7 +787,7 @@ fn meshbox_json_matches_its_documented_schema() {
     assert_eq!(nodes.at(0).get("children").len(), 6);
     assert_eq!(nodes.at(6).get("name").str(), "field_c2_c1");
     for i in 0..models.len() {
-        if models.at(i).get("name").str() != "field" {
+        if !["field", "meadow"].contains(&models.at(i).get("name").str()) {
             assert!(models.at(i).get("heights").is_null());
         }
     }

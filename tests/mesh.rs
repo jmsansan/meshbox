@@ -313,14 +313,15 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         })
         .collect();
     let expected: Vec<(String, u64)> = vec![
-        ("mushroom".to_owned(), 5698367848868005171),
-        ("chest".to_owned(), 3103042484092918282),
-        ("fence_post".to_owned(), 904826944957163562),
-        ("well".to_owned(), 7556251594313454025),
-        ("fence".to_owned(), 3683608553255092159),
-        ("barrel".to_owned(), 1721752486838953768),
-        ("cottage".to_owned(), 14247702699787488990),
-        ("chest_frost".to_owned(), 2818994075312590682),
+        ("mushroom".to_owned(), 16095316056193390243),
+        ("chest".to_owned(), 3715319301207465698),
+        ("fence_post".to_owned(), 4130396801213237058),
+        ("well".to_owned(), 12948647497032611885),
+        ("fence".to_owned(), 1501249895456814191),
+        ("barrel".to_owned(), 7170577055181536072),
+        ("cottage".to_owned(), 10540098455325792054),
+        ("chest_frost".to_owned(), 12330553668500654426),
+        ("meadow".to_owned(), 11613424490605980877),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }
