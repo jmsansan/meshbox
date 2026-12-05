@@ -71,6 +71,8 @@ pub(crate) struct Built {
     own: HashMap<Entry, Mesh>,
     /// The whole mesh of each model that uses others.
     whole: HashMap<Entry, Mesh>,
+    /// The meshes of the chunks of each `chunk=` terrain, with their chunks.
+    chunks: HashMap<Entry, Vec<terrain::Chunk>>,
 }
 
 impl Built {
@@ -81,6 +83,11 @@ impl Built {
 
     pub(crate) fn own(&self, e: Entry) -> &Mesh {
         &self.own[&e]
+    }
+
+    /// The chunks of `e`, a `chunk=` terrain, if they were built.
+    pub(crate) fn chunks(&self, e: Entry) -> Option<&[terrain::Chunk]> {
+        self.chunks.get(&e).map(Vec::as_slice)
     }
 
     /// The whole mesh of `e`, taken out.
@@ -94,7 +101,8 @@ impl Built {
 
 /// Meshes `roots` and every model they use, each once, with the whole meshes of the
 /// models that use others when `whole`. `vertices` counts the vertices of every mesh
-/// made, against [`Limits::max_vertices`].
+/// made, against [`Limits::max_vertices`]. With `chunks`, the chunks of `chunk=` terrains
+/// are built too, and their vertices counted.
 pub(crate) fn build(
     doc: &Document,
     roots: &[Entry],
@@ -102,6 +110,7 @@ pub(crate) fn build(
     limits: &Limits,
     vertices: &mut u64,
     whole: bool,
+    chunks: bool,
 ) -> Result<Built> {
     let mut built = Built::default();
     for e in postorder(doc, roots) {
@@ -110,6 +119,11 @@ pub(crate) fn build(
             Source::Shapes(m) => primitive::mesh(m, &doc.palettes, texture, limits, vertices)?,
             Source::Terrain(t) => terrain::mesh(t, texture, limits, vertices)?,
         };
+        if let (true, Source::Terrain(t)) = (chunks, doc.source(e)) {
+            if let Some(list) = terrain::chunks(t, texture, limits, vertices)? {
+                built.chunks.insert(e, list);
+            }
+        }
         if let Source::Shapes(m) = doc.source(e) {
             if whole && !m.uses.is_empty() {
                 let whole = merge(m, &own, &built, limits, vertices)?;

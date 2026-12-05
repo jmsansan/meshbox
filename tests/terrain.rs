@@ -316,7 +316,7 @@ fn errors_name_their_place() {
 fn terrains_count_toward_the_limits() {
     let text = format!("{PALETTE}terrain t 8x8 palette=p key=g\n");
     let limits = meshbox::Limits {
-        max_voxels: 80,
+        max_terrain_vertices: 80,
         ..meshbox::Limits::default()
     };
     // 9 × 9 corners.
@@ -391,4 +391,227 @@ fn the_triangle_limit_counts_exactly_what_is_meshed() {
     let d = Document::parse_with(&text, &limits).unwrap();
     assert_eq!(d.mesh_with("t", &limits).unwrap().stats().triangles, 2);
     assert!(d.preview_with(&PreviewOptions::default(), &limits).is_ok());
+}
+
+/// Each triangle of a mesh as its corners' bytes: position, normal and UV.
+fn triangle_bytes(mesh: &meshbox::Mesh) -> Vec<Vec<u32>> {
+    let mut out: Vec<Vec<u32>> = mesh
+        .indices
+        .chunks(3)
+        .map(|t| {
+            t.iter()
+                .flat_map(|&i| {
+                    let i = i as usize;
+                    let p = mesh.positions[i].map(f32::to_bits);
+                    let n = mesh.normals[i].map(f32::to_bits);
+                    let uv = mesh.uvs[i].map(f32::to_bits);
+                    p.into_iter().chain(n).chain(uv).collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+const CHUNKED: &str = "\
+palette q
+  g #4f8a3a
+  d #806040
+  w #2060c080
+terrain field 21x13 cell=1.5 chunk=8 palette=q key=g
+  noise cell=6 octaves=3 seed=9 range=0..4
+  rule key=d slope>30
+  path key=d width=2 points=0,6 20,6
+";
+
+#[test]
+fn chunks_share_their_edges_exactly() {
+    let d = Document::parse(CHUNKED).unwrap();
+    let export = d.export().unwrap();
+    let chunks = export.chunks("field");
+    // 21 × 13 cells in chunks of 8: 3 × 2.
+    let names: Vec<&str> = chunks.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "field_c0_c0",
+            "field_c1_c0",
+            "field_c2_c0",
+            "field_c0_c1",
+            "field_c1_c1",
+            "field_c2_c1"
+        ]
+    );
+    // Smooth: every vertex on the line between two neighbors is in both, with the
+    // same position and normal, bit for bit.
+    let edge = |p: [f32; 3]| {
+        // Grid X and Z of the point, in cells from the back left corner.
+        let (x, z) = (p[0] / 1.5 + 10.5, p[2] / 1.5 + 6.5);
+        (x, z)
+    };
+    let mut shared = 0;
+    for (a, b, along_x) in [
+        (0, 1, true),
+        (1, 2, true),
+        (3, 4, true),
+        (4, 5, true),
+        (0, 3, false),
+        (1, 4, false),
+        (2, 5, false),
+    ] {
+        let boundary = if along_x {
+            8.0 * ((a % 3) + 1) as f32
+        } else {
+            8.0
+        };
+        let on = |m: &meshbox::Mesh| -> Vec<[u32; 6]> {
+            let mut v: Vec<[u32; 6]> = m
+                .positions
+                .iter()
+                .zip(&m.normals)
+                .filter(|(p, _)| {
+                    let (x, z) = edge(**p);
+                    if along_x {
+                        x == boundary
+                    } else {
+                        z == boundary
+                    }
+                })
+                .map(|(p, n)| {
+                    let (p, n) = (p.map(f32::to_bits), n.map(f32::to_bits));
+                    [p[0], p[1], p[2], n[0], n[1], n[2]]
+                })
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let (ea, eb) = (on(chunks[a].1), on(chunks[b].1));
+        assert!(!ea.is_empty());
+        assert_eq!(ea, eb, "{a} and {b}");
+        shared += ea.len();
+    }
+    // The corners on each line: 9 down a back chunk's side, 6 down a front one's, and
+    // 9, 9 and 6 across.
+    assert_eq!(shared, 2 * (9 + 6) + 9 + 9 + 6);
+    // Together the chunks are the whole mesh, triangle for triangle.
+    let mut all: Vec<Vec<u32>> = chunks.iter().flat_map(|(_, m)| triangle_bytes(m)).collect();
+    all.sort();
+    assert_eq!(all, triangle_bytes(&d.mesh("field").unwrap()));
+    // The glb: the terrain's node without a mesh, a child and a mesh per chunk.
+    let glb = String::from_utf8_lossy(&export.glb("field").unwrap()).into_owned();
+    assert!(
+        glb.contains("{\"name\":\"field\",\"children\":[1,2,3,4,5,6]}"),
+        "{glb}"
+    );
+    assert!(
+        glb.contains("{\"name\":\"field_c2_c1\",\"mesh\":5}"),
+        "{glb}"
+    );
+    let nodes = export.nodes("field");
+    assert_eq!(nodes.len(), 7);
+    assert_eq!(export.node_count("field"), 7);
+    assert_eq!(nodes[3].name, "field_c2_c0");
+    assert_eq!(nodes[3].model, "field");
+}
+
+#[test]
+fn chunks_hold_every_style_skirt_water_and_border() {
+    for style in ["smooth", "flat", "terraced"] {
+        let text = format!(
+            "palette q\n  g #4f8a3a\n  d #806040\n  w #2060c080\nterrain t 10x7 style={style} skirt=1 chunk=4 palette=q key=g\n  noise cell=4 octaves=2 seed=3 range=0..3\n  rule key=d height>2\n  water level=1 key=w\n  borders dither=bayer4\n"
+        );
+        let d = Document::parse(&text).unwrap();
+        let export = d.export().unwrap();
+        let chunks = export.chunks("t");
+        assert_eq!(chunks.len(), 3 * 2);
+        let mut all: Vec<Vec<u32>> = chunks.iter().flat_map(|(_, m)| triangle_bytes(m)).collect();
+        all.sort();
+        assert_eq!(all, triangle_bytes(&d.mesh("t").unwrap()), "{style}");
+        // Water stays last in each chunk, apart.
+        let water: usize = chunks.iter().map(|(_, m)| m.water_indices().len()).sum();
+        assert_eq!(water, d.mesh("t").unwrap().water_indices().len(), "{style}");
+    }
+    // Without `chunk=`, nothing is split.
+    let d = Document::parse("palette q\n  g #4f8a3a\nterrain t 4x4 palette=q key=g\n").unwrap();
+    let export = d.export().unwrap();
+    assert!(export.chunks("t").is_empty());
+    assert!(export.nodes("t").is_empty());
+    assert_eq!(d.terrain("t").unwrap().chunk(), None);
+}
+
+#[test]
+fn the_height_grid_matches_the_mesh_at_every_vertex() {
+    for style in ["smooth", "flat"] {
+        let text = CHUNKED.replace("chunk=8", &format!("style={style}"));
+        let d = Document::parse(&text).unwrap();
+        let grid = d.terrain_heights("field").unwrap();
+        assert_eq!((grid.rows, grid.columns), (14, 22));
+        assert_eq!(grid.scale, [31.5, 1.0, 19.5]);
+        assert_eq!(grid.heights.len(), 14 * 22);
+        let mesh = d.mesh("field").unwrap();
+        for p in &mesh.positions {
+            // Centered: the field's corner (0, 0) is at minus half its scale.
+            let x = (p[0] + grid.scale[0] / 2.0) / 1.5;
+            let z = (p[2] + grid.scale[2] / 2.0) / 1.5;
+            assert_eq!(x.fract(), 0.0);
+            assert_eq!(z.fract(), 0.0);
+            let h = grid.heights[z as usize * grid.columns + x as usize];
+            assert_eq!(p[1], h, "{style} {x},{z}");
+        }
+        let t = d.terrain("field").unwrap();
+        assert_eq!(grid.heights[3 * 22 + 5], t.height(5, 3).unwrap());
+        assert_eq!(grid.to_bytes().len(), 14 * 22 * 4);
+    }
+    assert!(
+        Document::parse(CHUNKED)
+            .unwrap()
+            .terrain_heights("nothing")
+            .is_none()
+    );
+}
+
+#[test]
+fn chunk_and_terrain_limits() {
+    let err = |text: &str, limits: &meshbox::Limits| {
+        let e = Document::parse_with(&format!("{PALETTE}{text}"), limits).unwrap_err();
+        (e.code, e.position.map(|p| p.column))
+    };
+    let defaults = meshbox::Limits::default();
+    assert_eq!(
+        err("terrain t 4x4 chunk=0 palette=p key=g\n", &defaults),
+        (ErrorCode::InvalidArgument, Some(21))
+    );
+    assert_eq!(
+        err("terrain t 4x4 chunk=1.5 palette=p key=g\n", &defaults),
+        (ErrorCode::InvalidArgument, Some(21))
+    );
+    // 300 × 300 chunks of one cell are more nodes than a glb holds.
+    assert_eq!(
+        err("terrain t 300x300 chunk=1 palette=p key=g\n", &defaults).0,
+        ErrorCode::LimitExceeded
+    );
+    let small = meshbox::Limits {
+        max_terrain_side: 16,
+        ..meshbox::Limits::default()
+    };
+    assert_eq!(
+        err("terrain t 17x2 palette=p key=g\n", &small).0,
+        ErrorCode::LimitExceeded
+    );
+    assert!(
+        Document::parse_with(
+            &format!("{PALETTE}terrain t 16x16 palette=p key=g\n"),
+            &small
+        )
+        .is_ok()
+    );
+    // A terrain wider than a voxel model may be.
+    assert!(
+        Document::parse(&format!(
+            "{PALETTE}terrain t 512x4 chunk=64 palette=p key=g\n"
+        ))
+        .is_ok()
+    );
 }

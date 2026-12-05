@@ -3,7 +3,7 @@ use crate::model::{self, Built};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
-use crate::terrain::Terrain;
+use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
 
@@ -148,6 +148,12 @@ impl Document {
         self.terrains.iter().find(|t| t.name == name)
     }
 
+    /// The corner heights of the terrain named `name` as a physics engine's height
+    /// field takes them; see [`HeightGrid`].
+    pub fn terrain_heights(&self, name: &str) -> Option<HeightGrid> {
+        self.terrain(name).map(Terrain::height_grid)
+    }
+
     /// The names of every model, of voxels, of primitives or a terrain, in definition order:
     /// the order [`Document::export`] and [`Document::preview`] use.
     pub fn model_names(&self) -> Vec<&str> {
@@ -188,7 +194,7 @@ impl Document {
     pub fn mesh_with(&self, name: &str, limits: &Limits) -> Result<Mesh> {
         let e = self.find(name)?;
         let texture = self.palette_texture_with(limits)?;
-        Ok(model::build(self, &[e], texture.as_ref(), limits, &mut 0, true)?.take(e))
+        Ok(model::build(self, &[e], texture.as_ref(), limits, &mut 0, true, false)?.take(e))
     }
 
     /// The model named `name` as binary glTF, with the palette texture embedded when
@@ -233,7 +239,15 @@ impl Document {
         let graph = model::Graph::new(self, selected)?;
         let texture = self.palette_texture_with(limits)?;
         let png = texture.as_ref().map(|t| png::encode(t.image()));
-        let built = model::build(self, selected, texture.as_ref(), limits, &mut 0, whole)?;
+        let built = model::build(
+            self,
+            selected,
+            texture.as_ref(),
+            limits,
+            &mut 0,
+            whole,
+            true,
+        )?;
         let models = selected
             .iter()
             .map(|&e| (self.source(e).name().to_owned(), e))
@@ -325,7 +339,9 @@ pub struct GlbNode {
     pub name: String,
     /// The model the node stands for. The node draws that model's own mesh, without
     /// the models it uses, which are child nodes; when that mesh has no triangles,
-    /// as for a model of uses only, the node has no mesh in the glb.
+    /// as for a model of uses only, the node has no mesh in the glb. For a
+    /// `chunk=` terrain, the terrain: its own node has no mesh, and each chunk is a
+    /// child node `NAME_cX_cZ` that draws that chunk.
     pub model: String,
     /// Where the node sits in its parent, a column-major 4×4 matrix in meters;
     /// `None` for the first node.
@@ -384,22 +400,59 @@ impl Export {
     }
 
     /// How many nodes [`Export::nodes`] lists for the model named `name`, counted
-    /// without listing them: 0 for a model that uses no other, or a name not exported.
+    /// without listing them: 0 for a model that uses no other, or a name not exported;
+    /// one more than its chunks for a `chunk=` terrain.
     pub fn node_count(&self, name: &str) -> usize {
         self.models
             .iter()
             .find(|(n, _)| n == name)
-            .map_or(0, |(_, e)| self.graph.node_count(*e))
+            .map_or(0, |(_, e)| match self.built.chunks(*e) {
+                Some(chunks) => 1 + chunks.len(),
+                None => self.graph.node_count(*e),
+            })
+    }
+
+    /// The chunks of the `chunk=` terrain named `name`, as its glb writes them: each
+    /// chunk's node name, `NAME_cX_cZ`, and mesh, row by row from the back. The
+    /// chunks hold the triangles of the terrain's whole mesh, each in the chunk of its
+    /// centroid, at the same positions. Empty for any other model.
+    pub fn chunks(&self, name: &str) -> Vec<(String, &Mesh)> {
+        self.models
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, e)| self.built.chunks(*e))
+            .map_or_else(Vec::new, |chunks| {
+                chunks
+                    .iter()
+                    .map(|(at, mesh)| (chunk_name(name, *at), mesh))
+                    .collect()
+            })
     }
 
     /// The nodes of the glb of the model named `name`, its own node first, each with
     /// the indices of its children in the list: one node for each part that uses a
-    /// model, however deeply nested. Empty for a model that uses no other, whose glb
+    /// model, however deeply nested. A `chunk=` terrain lists its own node, without a mesh, and a
+    /// child node for each chunk. Empty for any other model that uses no other, whose glb
     /// has one node, and for a name not exported.
     pub fn nodes(&self, name: &str) -> Vec<GlbNode> {
         let Some((_, e)) = self.models.iter().find(|(n, _)| n == name) else {
             return Vec::new();
         };
+        if let Some(chunks) = self.built.chunks(*e) {
+            let mut nodes = vec![GlbNode {
+                name: name.to_owned(),
+                model: name.to_owned(),
+                matrix: None,
+                children: (1..=chunks.len()).collect(),
+            }];
+            nodes.extend(chunks.iter().map(|(at, _)| GlbNode {
+                name: chunk_name(name, *at),
+                model: name.to_owned(),
+                matrix: None,
+                children: Vec::new(),
+            }));
+            return nodes;
+        }
         let Some(tree) = model::tree(&self.graph, *e) else {
             return Vec::new();
         };
@@ -425,6 +478,31 @@ impl Export {
 
     fn write(&self, (name, e): &(String, Entry)) -> Result<Vec<u8>> {
         let png = self.png.as_deref();
+        if let Some(chunks) = self.built.chunks(*e) {
+            // The terrain's node has no mesh; each chunk is a child with its own.
+            let empty = Mesh::default();
+            let names: Vec<String> = chunks.iter().map(|(at, _)| chunk_name(name, *at)).collect();
+            let mut parts = vec![gltf::Part { name, mesh: &empty }];
+            parts.extend(
+                chunks
+                    .iter()
+                    .zip(&names)
+                    .map(|((_, mesh), name)| gltf::Part { name, mesh }),
+            );
+            let mut nodes = vec![gltf::Node {
+                name,
+                part: 0,
+                matrix: None,
+                children: (1..parts.len()).collect(),
+            }];
+            nodes.extend((1..parts.len()).map(|i| gltf::Node {
+                name: parts[i].name,
+                part: i,
+                matrix: None,
+                children: Vec::new(),
+            }));
+            return gltf::glb_tree(&parts, &nodes, &[0], png);
+        }
         let Some(tree) = model::tree(&self.graph, *e) else {
             let mesh = self.built.whole(*e);
             return gltf::glb(&[gltf::Part { name, mesh }], png);
@@ -464,4 +542,9 @@ pub fn check_file_with_loader(
         Ok(_) => Vec::new(),
         Err(errors) => errors,
     }
+}
+
+/// The name of a terrain's chunk node in its glb: `NAME_cX_cZ`.
+fn chunk_name(terrain: &str, [x, z]: [u32; 2]) -> String {
+    format!("{terrain}_c{x}_c{z}")
 }

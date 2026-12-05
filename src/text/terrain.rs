@@ -24,6 +24,8 @@ pub(crate) struct TerrainDef<'a> {
     pub step: f32,
     pub style: TerrainStyle,
     pub skirt: Option<f32>,
+    /// `chunk=`: the side of its glb chunks in cells.
+    pub chunk: Option<u32>,
     /// `key=`: the key of the cells that no `paint` row covers.
     pub key: Option<(char, Token<'a>)>,
     /// The `heights` grid and the edits, in the order written.
@@ -73,7 +75,7 @@ fn meters(token: Token, what: &str) -> Parsed<f32> {
 }
 
 impl<'a> Parser<'a, '_> {
-    /// `terrain NAME WxD palette=P [cell=] [step=] [style=] [skirt=] [key=]` with
+    /// `terrain NAME WxD palette=P [cell=] [step=] [style=] [skirt=] [chunk=] [key=]` with
     /// `heights` and `paint` blocks.
     pub(super) fn terrain(&mut self, node: &Node<'a>) -> Parsed<()> {
         let mut header = Header::new(node, "terrain")?;
@@ -91,23 +93,23 @@ impl<'a> Parser<'a, '_> {
         }
         let [width, depth]: [u32; 2] = size(
             size_token,
-            self.limits.max_voxel_side.min(MAX_EXACT_SIDE),
+            self.limits.max_terrain_side.min(MAX_EXACT_SIDE),
             "16x16",
         )?;
-        // A terrain's corners are held as a grid's cells are: they count toward
-        // `max_voxels` once the terrain is made; one terrain alone must fit.
+        // A terrain's corners count toward `max_terrain_vertices` once the terrain is
+        // made; one terrain alone must fit.
         let corners = (u64::from(width) + 1) * (u64::from(depth) + 1);
         let cells = u64::from(width) * u64::from(depth);
         let fits = usize::try_from(corners)
             .ok()
             .and_then(|c| c.checked_mul(8))
             .is_some_and(|bytes| bytes <= isize::MAX as usize);
-        if !fits || corners > self.limits.max_voxels {
+        if !fits || corners > self.limits.max_terrain_vertices {
             return Err(size_token.error(
                 ErrorCode::LimitExceeded,
                 format!(
-                    "With terrain `{}`, the document has more voxels than the limit of {}",
-                    name.text, self.limits.max_voxels
+                    "With terrain `{}`, the terrains have more corners than the limit of {}",
+                    name.text, self.limits.max_terrain_vertices
                 ),
             ));
         }
@@ -127,6 +129,10 @@ impl<'a> Parser<'a, '_> {
         let skirt = header
             .option("skirt")
             .map(|t| meters(t, "A skirt's depth"))
+            .transpose();
+        let chunk = header
+            .option("chunk")
+            .map(|t| chunk_side(t, [width, depth]))
             .transpose();
         let style = header
             .option("style")
@@ -148,19 +154,20 @@ impl<'a> Parser<'a, '_> {
             .transpose();
         let rest = header.finish(
             "terrain",
-            "`palette=`, `cell=`, `step=`, `style=`, `skirt=` or `key=`",
+            "`palette=`, `cell=`, `step=`, `style=`, `skirt=`, `chunk=` or `key=`",
         );
         first_error([
             palette.as_ref().err(),
             cell.as_ref().err(),
             step.as_ref().err(),
             skirt.as_ref().err(),
+            chunk.as_ref().err(),
             style.as_ref().err(),
             key.as_ref().err(),
             rest.as_ref().err(),
         ])?;
-        let (Ok(palette), Ok(cell), Ok(step), Ok(skirt), Ok(style), Ok(key)) =
-            (palette, cell, step, skirt, style, key)
+        let (Ok(palette), Ok(cell), Ok(step), Ok(skirt), Ok(chunk), Ok(style), Ok(key)) =
+            (palette, cell, step, skirt, chunk, style, key)
         else {
             return Err(name.error(ErrorCode::Syntax, "Malformed terrain header"));
         };
@@ -184,7 +191,10 @@ impl<'a> Parser<'a, '_> {
                                 Edit::Noise { noise, .. } => u64::from(noise.octaves),
                                 _ => 1,
                             };
-                            let max = self.limits.max_voxels.saturating_mul(MAX_EDIT_WORK);
+                            let max = self
+                                .limits
+                                .max_terrain_vertices
+                                .saturating_mul(MAX_EDIT_WORK);
                             self.terrain_work = self
                                 .terrain_work
                                 .saturating_add(corners.saturating_mul(passes));
@@ -192,7 +202,7 @@ impl<'a> Parser<'a, '_> {
                                 self.errors.push(first.error(
                                     ErrorCode::LimitExceeded,
                                     format!(
-                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_terrain_vertices`)"
                                     ),
                                 ));
                             } else {
@@ -211,7 +221,10 @@ impl<'a> Parser<'a, '_> {
                                 PaintDef::Path { points, .. } => points.len().max(2) as u64 - 1,
                                 PaintDef::Rule { .. } => 1,
                             };
-                            let max = self.limits.max_voxels.saturating_mul(MAX_EDIT_WORK);
+                            let max = self
+                                .limits
+                                .max_terrain_vertices
+                                .saturating_mul(MAX_EDIT_WORK);
                             self.terrain_work = self
                                 .terrain_work
                                 .saturating_add(cells.saturating_mul(passes));
@@ -219,7 +232,7 @@ impl<'a> Parser<'a, '_> {
                                 self.errors.push(first.error(
                                     ErrorCode::LimitExceeded,
                                     format!(
-                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_terrain_vertices`)"
                                     ),
                                 ));
                             } else {
@@ -328,6 +341,7 @@ impl<'a> Parser<'a, '_> {
             step: step.unwrap_or(0.25),
             style: style.unwrap_or(TerrainStyle::Smooth),
             skirt,
+            chunk,
             key,
             edits,
             paints,
@@ -464,22 +478,22 @@ impl<'a> Parser<'a, '_> {
                 continue;
             }
             let corners = (w as u64 + 1) * (d as u64 + 1);
-            let total = self.voxels.saturating_add(corners);
-            if total > self.limits.max_voxels {
+            let total = self.terrain_corners.saturating_add(corners);
+            if total > self.limits.max_terrain_vertices {
                 // As for voxel models: not told again past an earlier error.
                 if self.errors.found() == 0 {
                     self.errors.push(def.name.error(
                         ErrorCode::LimitExceeded,
                         format!(
-                            "With terrain `{}`, the document has more voxels than the limit of {}",
-                            def.name.text, self.limits.max_voxels
+                            "With terrain `{}`, the terrains have more corners than the limit of {}",
+                            def.name.text, self.limits.max_terrain_vertices
                         ),
                     ));
                 }
                 out.push(None);
                 continue;
             }
-            self.voxels = total;
+            self.terrain_corners = total;
             let mut cells = vec![fill.unwrap_or(0); w * d];
             if let Some(rows) = &def.paint {
                 for &(z, row) in rows.iter().filter(|(z, _)| *z < d) {
@@ -524,6 +538,7 @@ impl<'a> Parser<'a, '_> {
                 cell: def.cell,
                 style: def.style,
                 skirt: def.skirt,
+                chunk: def.chunk,
                 heights,
                 cells,
                 keys: palette.keys.clone(),
@@ -596,7 +611,7 @@ fn rows<'a>(
     out
 }
 
-/// How many times `max_voxels` terrain edits may walk corners in one document, each
+/// How many times `max_terrain_vertices` terrain edits may walk corners in one document, each
 /// octave of noise counted: enough for dozens of edits of every corner.
 pub(crate) const MAX_EDIT_WORK: u64 = 16;
 
@@ -1049,4 +1064,21 @@ fn borders_line(node: &Node) -> Parsed<u32> {
         "dither=bayer4" => Ok(4),
         _ => Err(invalid(t)),
     }
+}
+
+/// `chunk=N`: a whole side in cells, such that the chunks of a terrain of `size` are
+/// at most [`MAX_NODES`](crate::model::MAX_NODES) less its root node.
+fn chunk_side(token: Token, size: [u32; 2]) -> Parsed<u32> {
+    let n = whole(token, 1, u64::from(u32::MAX), "A chunk's side")?;
+    let count = size.map(|s| u64::from(s).div_ceil(n));
+    if count[0] * count[1] >= crate::model::MAX_NODES as u64 {
+        return Err(token.error(
+            ErrorCode::LimitExceeded,
+            format!(
+                "Chunks of {n} cells make more glb nodes than the limit of {}",
+                crate::model::MAX_NODES
+            ),
+        ));
+    }
+    Ok(n as u32)
 }

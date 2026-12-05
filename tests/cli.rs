@@ -723,7 +723,7 @@ fn meshbox_json_matches_its_documented_schema() {
     let d = dir("schema");
     let file = d.join("art.meshbox");
     let text = format!(
-        "{}{VALID}model scene palette=props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\n",
+        "{}{VALID}model scene palette=props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\nterrain field 5x3 cell=2 chunk=2 palette=p key=a\n  raise at=2,1 radius=2 by=1\n",
         include_str!("../examples/showcase.meshbox")
     );
     std::fs::write(&file, text).unwrap();
@@ -760,6 +760,37 @@ fn meshbox_json_matches_its_documented_schema() {
         }
     }
     assert!(saw_nodes);
+    // The terrain: its heights, and its chunks as nodes.
+    let field = (0..models.len())
+        .map(|i| models.at(i))
+        .find(|m| m.get("name").str() == "field")
+        .unwrap();
+    let heights = field.get("heights");
+    assert_eq!(keys(heights), schema["Heights"]);
+    assert_eq!(heights.get("file").str(), "terrain-field.heights");
+    assert_eq!(
+        (heights.get("rows").num(), heights.get("columns").num()),
+        (4.0, 6.0)
+    );
+    assert_eq!(heights.get("scale").at(0).num(), 10.0);
+    let bytes = std::fs::read(out.join("terrain-field.heights")).unwrap();
+    assert_eq!(bytes.len(), 4 * 6 * 4);
+    // The corner (2, 1), the bump's center, is a meter up.
+    let at = (6 + 2) * 4;
+    assert_eq!(
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+        1.0
+    );
+    // 3 × 2 chunks of 2 cells.
+    let nodes = field.get("nodes");
+    assert_eq!(nodes.len(), 7);
+    assert_eq!(nodes.at(0).get("children").len(), 6);
+    assert_eq!(nodes.at(6).get("name").str(), "field_c2_c1");
+    for i in 0..models.len() {
+        if models.at(i).get("name").str() != "field" {
+            assert!(models.at(i).get("heights").is_null());
+        }
+    }
     // The composed model: its own node, then the part, with a matrix.
     let scene = (0..models.len())
         .map(|i| models.at(i))

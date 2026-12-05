@@ -24,6 +24,11 @@ pub struct Limits {
     pub max_palette_colors: usize,
     /// Width, depth or height of one voxel model in voxels. Default 256.
     pub max_voxel_side: u32,
+    /// Width or depth of one terrain in cells. Default 1024.
+    pub max_terrain_side: u32,
+    /// Corners (vertices of the height grid) of all the terrains of a document
+    /// together. Default 4 Mi. Terrain edits and painting may walk 16 times as many.
+    pub max_terrain_vertices: u64,
     /// Voxels of all the models of a document together, empty ones included.
     /// Default 16 Mi.
     pub max_voxels: u64,
@@ -48,6 +53,8 @@ impl Default for Limits {
             max_definitions: 4096,
             max_palette_colors: 256,
             max_voxel_side: 256,
+            max_terrain_side: 1024,
+            max_terrain_vertices: 4 * 1024 * 1024,
             max_voxels: 16 * 1024 * 1024,
             max_triangles: 1024 * 1024,
             max_vertices: 4 * 1024 * 1024,

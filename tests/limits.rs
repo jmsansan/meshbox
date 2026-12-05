@@ -10,6 +10,8 @@ fn readme_lists_every_default() {
         ("max_definitions", d.max_definitions as u64),
         ("max_palette_colors", d.max_palette_colors as u64),
         ("max_voxel_side", d.max_voxel_side as u64),
+        ("max_terrain_side", d.max_terrain_side as u64),
+        ("max_terrain_vertices", d.max_terrain_vertices),
         ("max_voxels", d.max_voxels),
         ("max_triangles", d.max_triangles),
         ("max_vertices", d.max_vertices),

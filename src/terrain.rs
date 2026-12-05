@@ -73,6 +73,71 @@ pub struct Terrain {
     /// `borders dither=`: the side of a dithered border cell's sub-quads, 2 or 4; 0
     /// for none.
     pub(crate) dither: u32,
+    /// `chunk=`: the side in cells of the chunks its glb is split into.
+    pub(crate) chunk: Option<u32>,
+}
+
+/// A terrain's corner heights, laid out as a physics engine's height field takes
+/// them: what [`Document::terrain_heights`](crate::Document::terrain_heights) returns
+/// and `meshbox render` writes as `terrain-NAME.heights`.
+///
+/// `heights` is row-major: `rows` rows from the back (-Z) to the front (+Z), each of
+/// `columns` heights in meters from the left (-X) to the right (+X), so the height
+/// of the corner `(x, z)` is `heights[z * columns + x]`. The field is centered on the
+/// terrain's origin, as its mesh is, and `scale` is its size in meters: the width
+/// along X, 1 (the heights are in meters already), and the depth along Z.
+///
+/// That is the order and orientation of Rapier's `HeightField`, whose matrix has a
+/// row per Z and a column per X and whose scale is the field's whole size: in Rapier,
+/// `HeightField::new(DMatrix::from_row_slice(rows, columns, &heights), scale.into())`
+/// stands where the mesh does. The height field splits every cell along one
+/// diagonal, the mesh along its shorter, so the two agree at the corners; a terraced
+/// terrain's height field is the smooth surface through its corners.
+///
+/// ```
+/// let document = meshbox::Document::parse(
+///     "palette p\n  g #4f8a3a\nterrain hill 3x2 cell=2 step=1 palette=p key=g\n  heights\n    0000\n    0120\n    0000\n",
+/// )?;
+/// let grid = document.terrain_heights("hill").unwrap();
+///
+/// /// The description a Rapier height field is built from, without Rapier.
+/// struct HeightField {
+///     nrows: usize,
+///     ncols: usize,
+///     /// Column-major, as nalgebra's `DMatrix` keeps it.
+///     data: Vec<f32>,
+///     scale: [f32; 3],
+/// }
+/// let mut data = Vec::new();
+/// for column in 0..grid.columns {
+///     for row in 0..grid.rows {
+///         data.push(grid.heights[row * grid.columns + column]);
+///     }
+/// }
+/// let field = HeightField { nrows: grid.rows, ncols: grid.columns, data, scale: grid.scale };
+/// assert_eq!((field.nrows, field.ncols), (3, 4));
+/// assert_eq!(field.scale, [6.0, 1.0, 4.0]);
+/// // The corner (x 2, z 1): 2 m high, 2 m right of and level with the center.
+/// assert_eq!(field.data[2 * field.nrows + 1], 2.0);
+/// # Ok::<(), meshbox::Error>(())
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeightGrid {
+    /// Rows along Z: the terrain's depth in cells plus one.
+    pub rows: usize,
+    /// Columns along X: the terrain's width in cells plus one.
+    pub columns: usize,
+    /// `rows × columns` heights in meters, row-major, from the back left corner.
+    pub heights: Vec<f32>,
+    /// The field's size in meters: `[width, 1, depth]`.
+    pub scale: [f32; 3],
+}
+
+impl HeightGrid {
+    /// The heights as little-endian `f32`, row-major: the `terrain-NAME.heights` file.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.heights.iter().flat_map(|h| h.to_le_bytes()).collect()
+    }
 }
 
 impl Terrain {
@@ -126,6 +191,26 @@ impl Terrain {
     /// `None` without `borders`.
     pub fn dither(&self) -> Option<u32> {
         (self.dither > 0).then_some(self.dither)
+    }
+    /// The side in cells of the chunks the terrain's glb is split into, if `chunk=`
+    /// is given.
+    pub fn chunk(&self) -> Option<u32> {
+        self.chunk
+    }
+    /// How many chunks the glb has along X and Z, if it is split.
+    pub fn chunk_count(&self) -> Option<[u32; 2]> {
+        let n = self.chunk?;
+        Some(self.size.map(|s| s.div_ceil(n)))
+    }
+    /// The corner heights as a grid for a physics engine: see [`HeightGrid`].
+    pub fn height_grid(&self) -> HeightGrid {
+        let [w, d] = self.size;
+        HeightGrid {
+            rows: d as usize + 1,
+            columns: w as usize + 1,
+            heights: self.heights.clone(),
+            scale: [w as f32 * self.cell, 1.0, d as f32 * self.cell],
+        }
     }
     /// Whether the cell `(x, z)` is under water: its lowest corner is below the
     /// water's level.
@@ -703,6 +788,69 @@ pub(crate) fn mesh(
         return Err(too_many(terrain, limits));
     }
     let (opaque, clear, water) = terrain.faces();
+    layout(terrain, texture, limits, vertices, &opaque, &clear, &water)
+}
+
+/// The chunk of a face in grid space: that of its centroid, within the grid.
+fn chunk_of(face: &Face, side: u32, count: [u32; 2]) -> usize {
+    let at = |axis: usize, n: u32| {
+        let mean = (face.corners[0][axis] + face.corners[1][axis] + face.corners[2][axis]) / 3.0;
+        ((mean.max(0.0) / side as f32) as u32).min(n - 1)
+    };
+    (at(2, count[1]) * count[0] + at(0, count[0])) as usize
+}
+
+/// A chunk of a terrain: where it is, `[x, z]` in chunks, and its mesh.
+pub(crate) type Chunk = ([u32; 2], Mesh);
+
+/// The meshes of a `chunk=` terrain's chunks, row by row from the back, each with
+/// its chunk `[x, z]`: the faces of the whole mesh, each in the chunk of its
+/// centroid, at the same positions, so that chunks meet without cracks. `None` for
+/// a terrain without chunks.
+pub(crate) fn chunks(
+    terrain: &Terrain,
+    texture: Option<&PaletteTexture>,
+    limits: &Limits,
+    vertices: &mut u64,
+) -> Result<Option<Vec<Chunk>>> {
+    let (Some(side), Some(count)) = (terrain.chunk, terrain.chunk_count()) else {
+        return Ok(None);
+    };
+    if terrain.triangle_count() > limits.max_triangles {
+        return Err(too_many(terrain, limits));
+    }
+    type Bucket = (Vec<Face>, Vec<Face>, Vec<Face>);
+    let mut buckets: Vec<Bucket> = (0..count[0] as usize * count[1] as usize)
+        .map(|_| Default::default())
+        .collect();
+    let (opaque, clear, water) = terrain.faces();
+    for f in opaque {
+        buckets[chunk_of(&f, side, count)].0.push(f);
+    }
+    for f in clear {
+        buckets[chunk_of(&f, side, count)].1.push(f);
+    }
+    for f in water {
+        buckets[chunk_of(&f, side, count)].2.push(f);
+    }
+    let mut out = Vec::with_capacity(buckets.len());
+    for (i, (o, c, w)) in buckets.iter().enumerate() {
+        let at = [i as u32 % count[0], i as u32 / count[0]];
+        out.push((at, layout(terrain, texture, limits, vertices, o, c, w)?));
+    }
+    Ok(Some(out))
+}
+
+/// A mesh of the faces `opaque`, `clear` and `water`, in that order.
+fn layout(
+    terrain: &Terrain,
+    texture: Option<&PaletteTexture>,
+    limits: &Limits,
+    vertices: &mut u64,
+    opaque: &[Face],
+    clear: &[Face],
+    water: &[Face],
+) -> Result<Mesh> {
     let uvs: Vec<[f32; 2]> = terrain
         .keys
         .iter()
@@ -720,7 +868,7 @@ pub(crate) fn mesh(
         indices: Vec::with_capacity(count),
         ..Mesh::default()
     };
-    for (i, face) in opaque.iter().chain(&clear).chain(&water).enumerate() {
+    for (i, face) in opaque.iter().chain(clear).chain(water).enumerate() {
         if i == opaque.len() {
             mesh.translucent_start = mesh.indices.len();
         }

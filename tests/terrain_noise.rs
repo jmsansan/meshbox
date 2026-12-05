@@ -228,9 +228,9 @@ fn edits_are_bounded_and_corners_whole() {
     ))
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidArgument);
-    // Edits walk at most 16 times `max_voxels` corners, octaves counted: here 1600.
+    // Edits walk at most 16 times `max_terrain_vertices` corners, octaves counted: here 1600.
     let limits = meshbox::Limits {
-        max_voxels: 100,
+        max_terrain_vertices: 100,
         ..meshbox::Limits::default()
     };
     // 25 corners, 8 octaves: 200; then 56 bumps of 25 reach 1600.

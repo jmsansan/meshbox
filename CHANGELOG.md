@@ -26,6 +26,17 @@
   at a border split into squares colored by an ordered dither. `Terrain::water`,
   `Terrain::dither` and `Terrain::is_under_water`. `meshbox.json` lists the `water`
   material.
+- Terrain chunks and heights for physics (#27): `chunk=N` splits a terrain's glb into
+  `N` by `N`-cell chunks, each a child node `NAME_cX_cZ` with its own mesh, the
+  triangles of the whole mesh unchanged so that neighbors share edge positions and
+  normals exactly (`Export::chunks`; a chunked terrain lists its nodes in
+  `meshbox.json`). `Document::terrain_heights` returns a `HeightGrid` in the order
+  and orientation of Rapier's `HeightField`, and `meshbox render` writes it as
+  `terrain-NAME.heights` (little-endian `f32`), with a `heights` header in
+  `meshbox.json` (`null` for other models). `Limits` gain `max_terrain_side`
+  (default 1024) and `max_terrain_vertices` (default 4 Mi): terrain sides, corners
+  and the bound on edits and painting now count against these rather than
+  `max_voxel_side` and `max_voxels`.
 
 ## 0.2.0 (2026-12-01)
 

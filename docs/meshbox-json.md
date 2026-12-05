@@ -28,13 +28,25 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | `triangles` | integer | Triangles in the model's mesh, the models it uses included. |
 | `vertices` | integer | Vertices in that mesh, after equal ones are welded. |
 | `materials` | array of strings | The glb's materials, in order: `"opaque"` when the mesh has opaque triangles, `"translucent"` when it has translucent ones, `"water"` when a terrain has water over at least one cell. |
-| `nodes` | array of nodes | The glb's nodes for a model that uses others, its own first; empty for a model with one node. |
+| `nodes` | array of nodes | The glb's nodes for a model that uses others, its own first, and for a terrain split into chunks (`chunk=`), its own node without a mesh and a child `NAME_cX_cZ` for each chunk; empty for a model with one node. |
+| `heights` | object, or `null` | A terrain's height grid, for a physics engine; `null` for any other model. |
 
 ## A node
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `name` | string | The part's name; for the first node, the model's. |
-| `model` | string | The model the node stands for. The node draws that model's own mesh, without the models it uses (they are its children); a model with no triangles of its own, as one made of uses only, gives a node without a mesh. |
+| `model` | string | The model the node stands for. The node draws that model's own mesh, without the models it uses (they are its children); a model with no triangles of its own, as one made of uses only, gives a node without a mesh. A terrain's chunk nodes stand for the terrain and draw one chunk each. |
 | `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node. |
 | `children` | array of integers | The indices of its children in `nodes`. |
+
+## Heights
+
+A terrain's heights are a file of little-endian 32-bit floats, `rows × columns` of them, row-major: rows from the back (-Z) to the front (+Z), each from the left (-X) to the right (+X). The field is centered on the terrain's origin, as its mesh is: that is the order and orientation of Rapier's `HeightField` (see `meshbox::HeightGrid`).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `file` | string | The heights' file, `terrain-NAME.heights`. |
+| `rows` | integer | Rows along Z: the terrain's depth in cells plus one. |
+| `columns` | integer | Columns along X: its width in cells plus one. |
+| `scale` | array of 3 numbers | The field's size in meters: `[width, 1, depth]`; the heights are in meters. |
