@@ -18,7 +18,7 @@
   displaced, subdivided icosahedron stretched to fill its size, flat-shaded and
   closed; `rock NAME palette=P ...` is a model of one. `bush NAME palette=P
   size=WxDxH keys=...` grows a voxel blob of seeded noise inside a low ellipsoid,
-  shaded by height (`dither=`), with seeded `flowers=` on `density` in 100 of its
+  shaded by height (`dither=`), standing on the ground, with seeded `flowers=` on `density` in 100 of its
   surface voxels. Both algorithms are pinned and documented in `src/generate/`, and
   both have variants (`Document::variants`, `render --variants`).
 - Breaking, unreleased: `Tree` is now `Generated`, with `kind()` (`"tree"`, `"bush"`

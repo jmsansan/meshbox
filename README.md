@@ -607,14 +607,16 @@ fill `size` exactly, its pivot under its middle on the ground. Its faces are fla
 in three groups by how much they look up: `top`, `sides` and `bottom`. `keys=` shades
 them from the bottom up: one key for all, two for the rest and the top, three for
 the bottom, the sides and the top; `key=` and the group options work as on any
-primitive. A rock is closed: every edge is shared by two of its triangles (for a rock
-much smaller than its distance from the origin, `f32` rounding may merge corners).
+primitive. With opaque keys a rock is closed: every edge is shared by two of its
+triangles (unless the rock is much smaller than its distance from the origin, where
+`f32` rounding may merge corners).
 
 `bush NAME palette=P size=WxDxH keys=K,K,... [seed=0] [roughness=35] [dither=none]
 [flowers=K,K,...] [density=10] [unit=1/16]` grows a voxel model: an ellipsoid of
 `size` voxels with its center low, so that the ground cuts a flat base, its surface
 made lumpy by seeded noise in blocks of two voxels (`roughness` from 0 to 100
-percent). Only what is joined to its middle stays, so nothing floats. Its voxels
+percent). Only what is joined to its middle stays, and the column under its middle
+is always solid, so it is never empty, nothing floats and it stands on the ground. Its voxels
 are shaded by height across `keys`, dithered as a tree's leaves are, and about
 `density` in 100 of its surface voxels become one of the `flowers` keys. Its origin
 is under its middle, on the ground.

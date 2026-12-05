@@ -11,9 +11,10 @@
 //!    radius; `r` the roughness over 100; `v` the crate's lattice value
 //!    `random::lattice(seed, y / 2, x / 2, z / 2)` (integer halves), so the surface
 //!    is lumpy in blocks of two voxels.
-//! 3. The voxel `(w / 2, floor(0.4 * h), d / 2)` (integer halves), the middle, is solid
-//!    whatever step 2 says, and only the voxels joined face to face to it stay, so that
-//!    nothing floats and a bush is never empty.
+//! 3. The voxel `(w / 2, floor(0.4 * h), d / 2)` (integer halves), the middle, and the
+//!    voxels under it down to the ground are solid whatever step 2 says, and only the
+//!    voxels joined face to face to them stay, so that nothing floats and a bush is
+//!    never empty and always stands on the ground.
 //! 4. They are shaded across `keys` by height as a tree's leaves are, with or without
 //!    `dither=`.
 //! 5. Every solid voxel with an empty voxel (or the grid's edge) beside or above it is
@@ -74,10 +75,13 @@ pub(crate) fn grow(
             }
         }
     }
-    // Keep what is joined to the middle, which is always solid.
+    // Keep what is joined to the middle, which stands on the ground.
+    let middle = (w / 2, (h as f64 * 0.4) as usize, d / 2);
+    for y in 0..=middle.1 {
+        solid[index(middle.0, y, middle.2)] = true;
+    }
     const LEAF: u16 = u16::MAX;
     let mut cells = vec![0u16; w * d * h];
-    let middle = (w / 2, (h as f64 * 0.4) as usize, d / 2);
     cells[index(middle.0, middle.1, middle.2)] = LEAF;
     let mut stack = vec![middle];
     while let Some((x, y, z)) = stack.pop() {
@@ -96,34 +100,28 @@ pub(crate) fn grow(
             }
         }
     }
-    // The surface, before shading changes the marks.
-    let open = |cells: &[u16], x: usize, y: usize, z: usize| {
-        let empty =
-            |a: usize, b: usize, c: usize| a >= w || b >= h || c >= d || cells[index(a, b, c)] == 0;
-        empty(x.wrapping_sub(1), y, z)
-            || empty(x + 1, y, z)
-            || empty(x, y + 1, z)
-            || empty(x, y, z.wrapping_sub(1))
-            || empty(x, y, z + 1)
-    };
-    let mut surface = Vec::new();
-    for y in 0..h {
-        for z in 0..d {
-            for x in 0..w {
-                if cells[index(x, y, z)] == LEAF && open(&cells, x, y, z) {
-                    surface.push(index(x, y, z));
-                }
-            }
-        }
-    }
     shade(&mut cells, [w, d, h], &spec.keys, spec.dither);
     if !spec.flowers.is_empty() && spec.density > 0 {
+        // Shading and flowers leave solid voxels solid, so the surface is unchanged.
+        let empty = |cells: &[u16], a: usize, b: usize, c: usize| {
+            a >= w || b >= h || c >= d || cells[index(a, b, c)] == 0
+        };
         let mut random = Random::new(seed);
         let n = spec.flowers.len();
-        for i in surface {
-            if f64::from(random.unit()) * 100.0 < f64::from(spec.density) {
-                let pick = (f64::from(random.unit()) * n as f64) as usize;
-                cells[i] = spec.flowers[pick.min(n - 1)];
+        for y in 0..h {
+            for z in 0..d {
+                for x in 0..w {
+                    let open = cells[index(x, y, z)] != 0
+                        && (empty(&cells, x.wrapping_sub(1), y, z)
+                            || empty(&cells, x + 1, y, z)
+                            || empty(&cells, x, y + 1, z)
+                            || empty(&cells, x, y, z.wrapping_sub(1))
+                            || empty(&cells, x, y, z + 1));
+                    if open && f64::from(random.unit()) * 100.0 < f64::from(spec.density) {
+                        let pick = (f64::from(random.unit()) * n as f64) as usize;
+                        cells[index(x, y, z)] = spec.flowers[pick.min(n - 1)];
+                    }
+                }
             }
         }
     }

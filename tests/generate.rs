@@ -365,3 +365,15 @@ fn rock_keys_shade_faces_not_shape() {
         ErrorCode::Syntax
     );
 }
+
+#[test]
+fn tall_thin_bushes_stand_on_the_ground() {
+    for seed in 0..16 {
+        let d = doc(&format!(
+            "bush b palette=forest seed={seed} size=1x1x10 roughness=100 keys=g\n"
+        ));
+        let m = d.model("b").unwrap();
+        assert!(m.voxel(0, 0, 0).is_some(), "seed {seed}");
+        assert!(connected(m), "seed {seed}");
+    }
+}
