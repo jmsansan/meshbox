@@ -48,7 +48,7 @@ recolored into a palette derived from the first.
 | Heightmap terrain from a text grid: smooth, flat or terraced | Available |
 | Procedural heights: seeded noise and edits | Available |
 | Terrain painting: rules, paths, water and dithered borders | Available |
-| Terrain chunks and heights for physics | Planned (0.3) |
+| Terrain chunks and heights for physics | Available |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
@@ -428,6 +428,11 @@ each `cell=` meters wide (default 1).
   everywhere.
 - `skirt=DEPTH` closes the four sides with walls down to `DEPTH` meters below the
   lowest ground, for terrain seen at an edge.
+- `chunk=N` splits the terrain's glb into chunks of `N` by `N` cells, the last ones
+  smaller, each a child node `NAME_cX_cZ` with a mesh of its own, so a renderer can
+  cull them; the terrain's own node has no mesh. Each triangle of the whole mesh goes
+  to the chunk of its centroid, unchanged, so chunks share their edges' positions
+  and normals exactly: no cracks, no lighting seams. `Export::chunks` lists them.
 
 ```meshbox
 palette field
@@ -460,7 +465,7 @@ them, and adds its heights where it is written.
 - `set at=X,Z to=H` sets one corner, given in whole numbers.
 
 Edits walk every corner of their terrain, each octave of noise once: in a document,
-at most 16 times `max_voxels` corners in all.
+at most 16 times `max_terrain_vertices` corners in all.
 
 ```meshbox
 palette field
@@ -508,7 +513,15 @@ toward the bound on their work.
 
 A terrain is a model: it shares their names, and it exports, previews and appears in
 `meshbox.json` as they do, its origin the middle of the grid at height 0. No model can
-use or derive from it. Its corners count toward `max_voxels`.
+use or derive from it. Its corners count toward `max_terrain_vertices`, and its sides
+are bounded by `max_terrain_side`.
+
+`Document::terrain_heights(name)` returns its corner heights as a `HeightGrid`:
+`rows` along Z and `columns` along X, row-major from the back left corner, with the
+field's size in meters as `scale`. That is the order and orientation of Rapier's
+`HeightField`, centered where the mesh is; `meshbox render` writes the heights as
+`terrain-NAME.heights`, little-endian `f32`, described in `meshbox.json`.
+
 ### Imports
 
 ```text
@@ -611,10 +624,12 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--json]
   object on standard output with `--json`: `version`, `file` (absent when the
   arguments cannot be read), `ok`, `diagnostics` (each with `code`, `severity`, `message`, `line` and `column`
   when it has a place, and `file` for an imported file) and `written`.
-- `render` writes `model-NAME.glb` for each model, `palette.png` (the whole
+- `render` writes `model-NAME.glb` for each model, `terrain-NAME.heights` for each
+  terrain (its height grid), `palette.png` (the whole
   document's palette texture), `preview.png` and `meshbox.json`, which lists each
   model's file, size, origin, unit, bounds, triangle and vertex counts, glb
-  materials and, for a composed model, its glb nodes, as
+  materials and, for a composed model or a chunked terrain, its glb nodes and, for a
+  terrain, its heights file, as
   [docs/meshbox-json.md](docs/meshbox-json.md) documents. `--model`
   limits the glb files, the preview and the manifest to one model. Nothing is
   written when the file has errors or an output does not fit the limits; if a write
@@ -666,6 +681,8 @@ proportion to the text and to the voxels models declare, which `max_text_bytes` 
 | `max_definitions` | 4096 | Top-level definitions, and top-level lines (imports included) of any one file |
 | `max_palette_colors` | 256 | Keys in one palette |
 | `max_voxel_side` | 256 | Width, depth or height of one voxel model |
+| `max_terrain_side` | 1024 | Width or depth of one terrain in cells |
+| `max_terrain_vertices` | 4194304 | Corners of all terrains together; edits and painting walk at most 16 times as many |
 | `max_voxels` | 16777216 | Voxels of all models together |
 | `max_triangles` | 1048576 | Triangles in one model's mesh; a preview counts a used model's triangles before they are moved, so those a part's scale would collapse count too |
 | `max_vertices` | 4194304 | Vertices of all meshes together |

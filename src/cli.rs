@@ -534,6 +534,12 @@ fn render(
     };
     files.push(("palette.png".to_owned(), palette));
     files.push(("preview.png".to_owned(), png::encode(&preview)));
+    // Each terrain's heights, for a physics engine's height field.
+    for &name in &names {
+        if let Some(grid) = document.terrain_heights(name) {
+            files.push((heights_file(name), grid.to_bytes()));
+        }
+    }
     drop(preview);
     // The manifest lists every glb's nodes: bounded in all, so that many models that
     // each use a large tree cannot make it huge.
@@ -560,6 +566,7 @@ fn render(
                     &file,
                     mesh,
                     &export.nodes(name),
+                    None,
                 ),
                 (None, Some(m)) => model_json(
                     name,
@@ -569,10 +576,20 @@ fn render(
                     &file,
                     mesh,
                     &export.nodes(name),
+                    None,
                 ),
                 (None, None) => match document.terrain(name) {
-                    Some(t) => model_json(name, None, t.origin(), t.cell(), &file, mesh, &[]),
-                    None => model_json(name, None, [0.0; 3], 1.0, &file, mesh, &[]),
+                    Some(t) => model_json(
+                        name,
+                        None,
+                        t.origin(),
+                        t.cell(),
+                        &file,
+                        mesh,
+                        &export.nodes(name),
+                        Some(&t.height_grid()),
+                    ),
+                    None => model_json(name, None, [0.0; 3], 1.0, &file, mesh, &[], None),
                 },
             }
         })
@@ -649,8 +666,14 @@ fn render(
     Ok(written)
 }
 
+/// The file of a terrain's heights.
+fn heights_file(name: &str) -> String {
+    format!("terrain-{name}.heights")
+}
+
 /// A model's entry in `meshbox.json`: a voxel model has its size in voxels, a model of
-/// primitives `null`.
+/// primitives `null`; a terrain has its height grid.
+#[allow(clippy::too_many_arguments)]
 fn model_json(
     name: &str,
     size: Option<[u32; 3]>,
@@ -659,6 +682,7 @@ fn model_json(
     file: &str,
     mesh: &meshbox::Mesh,
     nodes: &[meshbox::GlbNode],
+    heights: Option<&meshbox::HeightGrid>,
 ) -> String {
     let stats = mesh.stats();
     let v3 = |v: [f32; 3]| format!("[{}, {}, {}]", v[0], v[1], v[2]);
@@ -721,7 +745,21 @@ fn model_json(
     if !nodes.is_empty() {
         out.push_str("\n      ");
     }
-    out.push_str("]\n    }");
+    out.push(']');
+    match heights {
+        Some(g) => {
+            let _ = write!(
+                out,
+                ",\n      \"heights\": {{\"file\": {}, \"rows\": {}, \"columns\": {}, \"scale\": {}}}",
+                quote(&heights_file(name)),
+                g.rows,
+                g.columns,
+                v3(g.scale)
+            );
+        }
+        None => out.push_str(",\n      \"heights\": null"),
+    }
+    out.push_str("\n    }");
     out
 }
 

@@ -45,7 +45,7 @@ pub use mesh::{Bounds, Mesh, MeshStats};
 pub use palette::{Palette, PaletteTexture};
 pub use preview::PreviewOptions;
 pub use primitive::ShapeModel;
-pub use terrain::{Terrain, TerrainStyle};
+pub use terrain::{HeightGrid, Terrain, TerrainStyle};
 pub use voxel::VoxelModel;
 
 /// The README's Rust examples, compiled and run as doc tests.
