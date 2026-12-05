@@ -17,6 +17,8 @@
   `raise`, `lower` (smoothstep bumps), `flatten` and `set`, applied in order with the
   `heights` grid, which adds where it is written. A 256 by 256 terrain builds in well
   under 200 ms in release.
+  Terrain edits walk at most 16 times `max_voxels` corners in a document, octaves
+  counted.
 
 ## 0.2.0 (2026-12-01)
 

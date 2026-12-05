@@ -47,7 +47,7 @@ fn noise_is_pinned_against_a_committed_fixture() {
 fn the_same_seed_gives_the_same_heights_and_another_seed_others() {
     let text = |seed: u32| {
         format!(
-            "terrain hills 32x32 palette=p key=g\n  noise cell=8 octaves=4 roughness=60 seed={seed} range=-1..3\n"
+            "terrain hills 32x32 palette=p key=g\n  noise cell=8 octaves=4 roughness=60 seed={seed} range=-1..3\n  raise at=11.5,9 radius=7.25 by=1.5\n"
         )
     };
     let a = heights(&doc(&text(7)), "hills");
@@ -63,7 +63,7 @@ fn the_same_seed_gives_the_same_heights_and_another_seed_others() {
     for b in mesh.to_bytes() {
         hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
     }
-    assert_eq!(hash, 0xe965_b9ea_3876_7dce, "{hash:#x}");
+    assert_eq!(hash, 0x47a8_b883_2729_47a4, "{hash:#x}");
 }
 
 #[test]
@@ -218,4 +218,38 @@ fn edit_errors_name_their_place() {
         (ErrorCode::Syntax, 2, 19)
     );
     assert_eq!(at(&format!("{t}  set 1,1\n")), (ErrorCode::Syntax, 2, 7));
+}
+
+#[test]
+fn edits_are_bounded_and_corners_whole() {
+    // `set` takes whole corners: a decimal that would round onto one is refused.
+    let e = Document::parse(&format!(
+        "{PALETTE}terrain t 4x4 palette=p key=g\n  set at=4.0000001,0 to=1\n"
+    ))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    // Edits walk at most 16 times `max_voxels` corners, octaves counted: here 1600.
+    let limits = meshbox::Limits {
+        max_voxels: 100,
+        ..meshbox::Limits::default()
+    };
+    // 25 corners, 8 octaves: 200; then 56 bumps of 25 reach 1600.
+    let ok = "terrain t 4x4 palette=p key=g\n  noise cell=2 octaves=8 range=0..1\n";
+    assert!(Document::parse_with(&format!("{PALETTE}{ok}"), &limits).is_ok());
+    let mut text = format!("{PALETTE}{ok}");
+    for _ in 0..60 {
+        text.push_str("  raise at=1,1 radius=1 by=1\n");
+    }
+    let e = Document::parse_with(&text, &limits).unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded);
+    // The 57th bump is the first past the limit: line 2 + 2 + 57.
+    assert_eq!(e.position.unwrap().line, 61);
+    // Too many options are refused before they are compared.
+    let mut line = String::from("  set");
+    for i in 0..20 {
+        line.push_str(&format!(" o{i}=1"));
+    }
+    let e =
+        Document::parse(&format!("{PALETTE}terrain t 4x4 palette=p key=g\n{line}\n")).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Syntax);
 }

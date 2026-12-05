@@ -413,7 +413,7 @@ each `cell=` meters wide (default 1).
 - `heights` is a grid of one character per corner of a cell, so `W + 1` by `D + 1`:
   `0` to `9`, then `a` to `z` for 10 to 35, each times `step=` meters (default
   0.25). Its rows run from the back (-Z) to the front (+Z), as a voxel model's levels
-  do. Without `heights`, the ground is flat at 0.
+  do. Without `heights` or the edits below, the ground is flat at 0.
 - `paint` is a grid of `W` by `D` palette keys, one per cell. Without it, `key=K`
   paints every cell; a terrain needs one or the other. A
   cell's key is visible: `.` and fully transparent keys are errors. Translucent keys
@@ -456,7 +456,10 @@ them, and adds its heights where it is written.
   one.
 - `flatten at=X,Z radius=R to=H` sets every corner within `R` cells to `H` meters,
   for building plots and paths.
-- `set at=X,Z to=H` sets one corner.
+- `set at=X,Z to=H` sets one corner, given in whole numbers.
+
+Edits walk every corner of their terrain, each octave of noise once: in a document,
+at most 16 times `max_voxels` corners in all.
 
 A terrain is a model: it shares their names, and it exports, previews and appears in
 `meshbox.json` as they do, its origin the middle of the grid at height 0. No model can

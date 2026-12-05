@@ -166,7 +166,28 @@ impl<'a> Parser<'a, '_> {
                 "heights" | "paint" => {}
                 "noise" | "raise" | "lower" | "flatten" | "set" => {
                     match edit(child, [width, depth]) {
-                        Ok(e) => edits.push(Step::Edit(e)),
+                        Ok(e) => {
+                            // Each edit walks every corner, each octave of noise once:
+                            // bounded for the whole document.
+                            let passes = match e {
+                                Edit::Noise { noise, .. } => u64::from(noise.octaves),
+                                _ => 1,
+                            };
+                            let max = self.limits.max_voxels.saturating_mul(MAX_EDIT_WORK);
+                            self.terrain_work = self
+                                .terrain_work
+                                .saturating_add(corners.saturating_mul(passes));
+                            if self.terrain_work > max {
+                                self.errors.push(first.error(
+                                    ErrorCode::LimitExceeded,
+                                    format!(
+                                        "Terrain edits walk more corners than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                    ),
+                                ));
+                            } else {
+                                edits.push(Step::Edit(e));
+                            }
+                        }
                         Err(e) => self.errors.push(e),
                     }
                     continue;
@@ -476,6 +497,10 @@ fn rows<'a>(
     out
 }
 
+/// How many times `max_voxels` terrain edits may walk corners in one document, each
+/// octave of noise counted: enough for dozens of edits of every corner.
+pub(crate) const MAX_EDIT_WORK: u64 = 16;
+
 /// The largest coordinate, radius or height an edit takes.
 const MAX_EDIT: f32 = 65536.0;
 
@@ -546,6 +571,13 @@ fn edit(node: &Node, size: [u32; 2]) -> Parsed<Edit> {
     let tokens = &node.line.tokens;
     let what = tokens[0].text;
     super::no_children(node, "an edit of a terrain")?;
+    // Few, so that checking for duplicates stays cheap.
+    if let Some(extra) = tokens.get(super::MAX_OPTIONS + 1) {
+        return Err(extra.error(
+            ErrorCode::Syntax,
+            format!("More than {} options", super::MAX_OPTIONS),
+        ));
+    }
     let mut options: Vec<(Token, Token)> = Vec::new();
     for &token in &tokens[1..] {
         let Some((key, value)) = token.text.split_once('=').filter(|(k, _)| !k.is_empty()) else {
@@ -678,19 +710,26 @@ fn edit(node: &Node, size: [u32; 2]) -> Parsed<Edit> {
         }),
         _ => {
             let at_token = need("at")?;
-            let [x, z] = pair(at_token)?;
-            let inside = |v: f32, max: u32| v >= 0.0 && v <= max as f32 && v.fract() == 0.0;
-            if !inside(x, size[0]) || !inside(z, size[1]) {
+            // Whole numbers, read as such: a decimal never rounds onto a corner.
+            let corner = at_token.text.split_once(',').and_then(|(x, z)| {
+                let n = |s: &str| {
+                    s.parse::<u32>()
+                        .ok()
+                        .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
+                };
+                Some([n(x)?, n(z)?])
+            });
+            let Some([x, z]) = corner.filter(|&[x, z]| x <= size[0] && z <= size[1]) else {
                 return Err(at_token.error(
                     ErrorCode::InvalidArgument,
                     format!(
-                        "`set` takes a corner of the grid, `0,0` to `{},{}`, not `{}`",
+                        "`set` takes a corner of the grid in whole numbers, `0,0` to `{},{}`, not `{}`",
                         size[0], size[1], at_token.text
                     ),
                 ));
-            }
+            };
             Ok(Edit::Set {
-                at: [x as u32, z as u32],
+                at: [x, z],
                 to: bounded(need("to")?, "A height")?,
             })
         }

@@ -100,6 +100,7 @@ pub(crate) fn parse(
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
+        terrain_work: 0,
         names: &files.names,
     };
     // Imported definitions take the place of their `import`; each file once.
@@ -200,6 +201,9 @@ struct Parser<'a, 'l> {
     names: &'l [String],
     /// Voxels of the models parsed so far, empty ones included.
     voxels: u64,
+    /// Corners that terrain edits walk, octaves counted, bounded by
+    /// [`terrain::MAX_EDIT_WORK`] times `max_voxels`.
+    terrain_work: u64,
 }
 
 /// A model's definition: its kind and its index among the definitions of that kind.
