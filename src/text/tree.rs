@@ -46,7 +46,7 @@ fn ranged(token: Token, min: f64, max: f64, what: &str) -> Parsed<f64> {
 }
 
 /// A whole number from `min` to `max`.
-fn whole(token: Token, min: u64, max: u64, what: &str) -> Parsed<u64> {
+pub(super) fn whole(token: Token, min: u64, max: u64, what: &str) -> Parsed<u64> {
     token
         .text
         .parse::<u64>()

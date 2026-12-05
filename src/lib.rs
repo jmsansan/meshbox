@@ -30,6 +30,7 @@ mod preview;
 mod primitive;
 mod random;
 mod raster;
+mod scatter;
 mod terrain;
 mod terrain_paint;
 mod text;
@@ -48,6 +49,7 @@ pub use mesh::{Bounds, Mesh, MeshStats};
 pub use palette::{Palette, PaletteTexture};
 pub use preview::PreviewOptions;
 pub use primitive::ShapeModel;
+pub use scatter::{Instance, InstanceGroup, Instancing, Scatter};
 pub use terrain::{HeightGrid, Terrain, TerrainStyle};
 pub use voxel::VoxelModel;
 

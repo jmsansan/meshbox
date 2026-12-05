@@ -225,6 +225,10 @@ impl Terrain {
         self.h(x, z)
     }
 
+    pub(crate) fn main_diagonal_at(&self, x: usize, z: usize) -> bool {
+        self.main_diagonal(x, z)
+    }
+
     fn under_water(&self, x: usize, z: usize) -> bool {
         let Some((level, _)) = self.water else {
             return false;

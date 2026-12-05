@@ -20,7 +20,8 @@ Usage:
   meshbox render <file> --out <dir> [--scale <n>] [--model <name>]
                  [--variants <n>] [--json]
       Validate a file, then write model-<name>.glb for each model (or only
-      --model), palette.png, preview.png and meshbox.json to <dir>. With
+      --model), palette.png, preview.png, scatter-<name>.glb for each scatter
+      (without --model) and meshbox.json to <dir>. With
       --variants, render the --model generator grown from <n> seeds instead,
       its preview a grid of them.
 
@@ -577,6 +578,39 @@ fn render(
         }
     }
     drop(preview);
+    // The scatters, rendered with the whole document only.
+    let scatters: Vec<&meshbox::Scatter> = if options.model.is_none() {
+        document.scatters().iter().collect()
+    } else {
+        Vec::new()
+    };
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    for s in &scatters {
+        if let Some(other) = seen.insert(s.name().to_ascii_lowercase(), s.name()) {
+            return Err(invalid(Error::new(
+                ErrorCode::DuplicateName,
+                format!(
+                    "Scatters `{other}` and `{}` would write files whose names differ only in case",
+                    s.name()
+                ),
+            )));
+        }
+    }
+    let instances: usize = scatters.iter().map(|s| s.instance_count()).sum();
+    if instances > MAX_MANIFEST_NODES {
+        return Err(invalid(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "The scatters have {instances} instances in all, more than meshbox.json lists ({MAX_MANIFEST_NODES})"
+            ),
+        )));
+    }
+    for s in &scatters {
+        let glb = document
+            .scatter_glb_with(s.name(), limits)
+            .map_err(invalid)?;
+        files.push((scatter_file(s.name()), glb));
+    }
     // The manifest lists every glb's nodes: bounded in all, so that many models that
     // each use a large tree cannot make it huge.
     let nodes: usize = names.iter().map(|n| export.node_count(n)).sum();
@@ -642,6 +676,12 @@ fn render(
     if !models_json.is_empty() {
         json.push_str("\n  ");
     }
+    json.push_str("],\n  \"scatters\": [");
+    let scatters_json: Vec<String> = scatters.iter().map(|s| scatter_json(s)).collect();
+    json.push_str(&scatters_json.join(","));
+    if !scatters_json.is_empty() {
+        json.push_str("\n  ");
+    }
     json.push_str("]\n}\n");
     files.push(("meshbox.json".to_owned(), json.into_bytes()));
 
@@ -705,6 +745,51 @@ fn render(
 /// The file of a terrain's heights.
 fn heights_file(name: &str) -> String {
     format!("terrain-{name}.heights")
+}
+
+/// The file of a scatter's glb.
+fn scatter_file(name: &str) -> String {
+    format!("scatter-{name}.glb")
+}
+
+/// A scatter's entry in `meshbox.json`: its groups, each a model and its instances as
+/// `[tx, ty, tz, qx, qy, qz, qw, scale]`.
+fn scatter_json(scatter: &meshbox::Scatter) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "\n    {{\n      \"name\": {},\n      \"file\": {},\n      \"terrain\": {},\n      \"instancing\": {},\n      \"groups\": [",
+        quote(scatter.name()),
+        quote(&scatter_file(scatter.name())),
+        quote(scatter.terrain()),
+        quote(scatter.instancing().as_str())
+    );
+    for (i, g) in scatter.groups().iter().enumerate() {
+        let seed = g.seed().map_or("null".to_owned(), |s| s.to_string());
+        let _ = write!(
+            out,
+            "{}\n        {{\"model\": {}, \"source\": {}, \"seed\": {seed}, \"instances\": [",
+            if i == 0 { "" } else { "," },
+            quote(g.model()),
+            quote(g.source())
+        );
+        let list: Vec<String> = g
+            .instances()
+            .iter()
+            .map(|n| {
+                let [x, y, z] = n.translation;
+                let [qx, qy, qz, qw] = n.rotation;
+                format!("[{x}, {y}, {z}, {qx}, {qy}, {qz}, {qw}, {}]", n.scale)
+            })
+            .collect();
+        out.push_str(&list.join(", "));
+        out.push_str("]}");
+    }
+    if !scatter.groups().is_empty() {
+        out.push_str("\n      ");
+    }
+    out.push_str("]\n    }");
+    out
 }
 
 /// A model's entry in `meshbox.json`: a voxel model has its size in voxels, a model of

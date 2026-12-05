@@ -54,7 +54,7 @@ its heights for a physics engine.
 | Terrain chunks and heights for physics | Available |
 | Seeded tree generator with variants | Available |
 | Seeded rock and bush generators | Available |
-| Scattering over terrain | Planned (0.4) |
+| Scattering over terrain as instances | Available |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
 
@@ -628,6 +628,59 @@ tree's, a bush's or a rock's seed and kind, and `Document::variants` and
 a `rock` model is a generator: a model of primitives with rocks among them is not.
 A bush counts toward `max_voxels` and `max_voxel_side` as a voxel model does.
 
+### Scattering
+
+```meshbox
+palette field
+  g #4f8a3a
+  G #2f5e2a
+  p #b89a6a
+  w #3a6ea5
+  s #8f97a3
+
+terrain meadow 32x32 step=0.25 palette=field key=g
+  noise cell=8 range=0..12 seed=3
+  path key=p width=2 points=0,16 31,16
+  water level=0.5 key=w
+
+bush shrub palette=field seed=5 size=10x7x10 keys=G,g
+rock boulder palette=field seed=3 size=12x8x10 keys=s
+
+scatter garden on=meadow seed=4
+  place shrub variants=3 spacing=1.5 density=0.4 slope<25 height=0.5..3 avoid=p,w
+  place boulder spacing=5 density=0.05 near=shrub:4 rotate=random scale=0.8..1.2
+```
+
+`scatter NAME on=TERRAIN [seed=0] [instancing=gpu]` places models over a terrain as
+instances, not merged geometry: `Document::scatter` gives each model's list of
+transforms, `Document::scatter_glb` a glb that draws each mesh once, and
+`meshbox render` writes it as `scatter-NAME.glb` and lists the instances in
+`meshbox.json`. The terrain is not in it: both stand on the terrain's origin.
+
+Each `place MODEL spacing=S density=D` line, in order, throws `D` darts a square
+meter over the terrain, seeded, and keeps those that pass its filters and are at
+least `S` meters from every instance placed so far (dart throwing, which samples a
+Poisson disk). Its options:
+
+- `slope<DEG`: no steeper cell, by its mean slope as a painting rule measures it.
+- `height=LOW..HIGH`: the surface's height under the instance, in meters.
+- `avoid=K,K,...`: no cell painted with these keys; a water key avoids the cells
+  under water.
+- `near=MODEL:DIST`: within `DIST` meters of an instance of a model an earlier line
+  placed.
+- `variants=N`: for a tree, bush or rock, a seeded pick among its `N` variants
+  (`NAME_sSEED`, as `Document::variants` makes them).
+- `rotate=random`: a seeded turn about Y; `scale=LOW..HIGH`: a seeded uniform scale.
+- A `mask` block under the line, a row of `#` (open) and `.` (closed) for each row
+  of cells, limits it to the open cells.
+
+Every instance sits on the terrain's mesh: the plane of the cell's triangle under it,
+or a terraced cell's top. The same seed gives the same instances on every platform
+and in every later 0.x version; the algorithm is pinned in `src/scatter.rs`. With
+`instancing=gpu`, the glb has a node per model drawn with `EXT_mesh_gpu_instancing`;
+with `instancing=nodes`, a node per instance for viewers without it. A line throws
+at most 2^22 darts, and a scatter places at most 65536 instances.
+
 ### Imports
 
 ```text
@@ -735,9 +788,11 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>
   document's palette texture), `preview.png` and `meshbox.json`, which lists each
   model's file, size, origin, unit, bounds, triangle and vertex counts, glb
   materials and, for a composed model or a chunked terrain, its glb nodes and, for a
-  terrain, its heights file, as
+  terrain, its heights file, and `scatter-NAME.glb` for each scatter with its
+  instances listed in the manifest, as
   [docs/meshbox-json.md](docs/meshbox-json.md) documents. `--model`
-  limits the glb files, the heights, the preview and the manifest to one model. Nothing is
+  limits the glb files, the heights, the preview and the manifest to one model, and
+  writes no scatter. Nothing is
   written when the file has errors or an output does not fit the limits; if a write
   fails, the files written before it stay and `written` lists them. `--scale` is the
   preview's pixels per voxel in the front, right and top views, 1 to 32 (default 8);
@@ -801,7 +856,7 @@ declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, 
 
 ## Limitations
 
-- Scattering, animation and materials are planned (see the
+- Animation and materials are planned (see the
   table above). Rotations are whole degrees.
 - Faces are colors from the palette texture; there is no ambient occlusion or
   per-key material yet.

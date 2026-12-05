@@ -14,6 +14,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | `palette` | string | The palette texture's file, `palette.png`. |
 | `preview` | string | The preview sheet's file, `preview.png`. |
 | `models` | array of models | Each model rendered, in the order rendered. |
+| `scatters` | array of scatters | Each scatter, in definition order; empty with `--model`. |
 
 ## A model
 
@@ -50,3 +51,24 @@ A terrain's heights are a file of little-endian 32-bit floats, `rows × columns`
 | `rows` | integer | Rows along Z: the terrain's depth in cells plus one. |
 | `columns` | integer | Columns along X: its width in cells plus one. |
 | `scale` | array of 3 numbers | The field's size in meters: `[width, 1, depth]`; the heights are in meters. |
+
+## A scatter
+
+A scatter's instances stand on its terrain, in meters from the terrain's origin (the middle of its grid at height 0), as the terrain's glb places its mesh. Its glb holds the meshes of the models it draws, each once, but not the terrain.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | The scatter's name. |
+| `file` | string | Its glb, `scatter-NAME.glb`. |
+| `terrain` | string | The terrain it stands on. |
+| `instancing` | string | `"gpu"`: the glb has a node per model with `EXT_mesh_gpu_instancing`; `"nodes"`: a node per instance, `MODEL_N`, under a node per model. |
+| `groups` | array of groups | The instances by the model drawn, in the order each is first placed. |
+
+## A group
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `model` | string | The model drawn: the model placed, or with `variants=` its variant `NAME_sSEED`, whose mesh is in the scatter's glb. |
+| `source` | string | The model the `place` line names. |
+| `seed` | integer, or `null` | The variant's seed; `null` without `variants=`. |
+| `instances` | array of arrays of 8 numbers | Each instance as `[tx, ty, tz, qx, qy, qz, qw, scale]`: its translation in meters, its turn about Y as a unit quaternion and its uniform scale. |

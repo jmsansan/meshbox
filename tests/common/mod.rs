@@ -146,3 +146,10 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     }
     h
 }
+
+/// A glb's JSON chunk, as text.
+pub fn glb_json(glb: &[u8]) -> String {
+    assert_eq!(&glb[..4], b"glTF");
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    String::from_utf8(glb[20..20 + len].to_vec()).unwrap()
+}
