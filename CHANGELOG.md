@@ -11,6 +11,12 @@
   terrain is a model for names, export, preview and `meshbox.json`, centered at height
   0; no model uses or derives from one. `Document::terrains`, `Document::terrain`,
   `Terrain` and `TerrainStyle`.
+- Procedural heights (#25): `noise cell= range=LOW..HIGH [octaves=] [roughness=] [seed=]`,
+  seeded value noise of the crate's own (SplitMix64 and a smoothstep blend, pinned by
+  a committed fixture: changing them is a breaking change noted here), and the edits
+  `raise`, `lower` (smoothstep bumps), `flatten` and `set`, applied in order with the
+  `heights` grid, which adds where it is written. A 256 by 256 terrain builds in well
+  under 200 ms in release.
 
 ## 0.2.0 (2026-12-01)
 

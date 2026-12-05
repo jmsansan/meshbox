@@ -561,3 +561,67 @@ pub(crate) fn preview_box(terrain: &Terrain) -> ([f32; 3], [f32; 3]) {
         [max[0], max[1] / terrain.cell, max[2]],
     )
 }
+
+/// An edit of a terrain's heights (#25), applied in the order written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Edit {
+    /// Adds value noise mapped to `low..high` meters.
+    Noise {
+        noise: crate::noise::Noise,
+        low: f32,
+        high: f32,
+    },
+    /// Adds a smooth bump of `by` meters (negative to lower) within `radius` cells
+    /// of `at`.
+    Bump { at: [f32; 2], radius: f32, by: f32 },
+    /// Sets every corner within `radius` cells of `at` to `to` meters.
+    Flatten { at: [f32; 2], radius: f32, to: f32 },
+    /// Sets the corner `at` to `to` meters.
+    Set { at: [u32; 2], to: f32 },
+}
+
+/// The squared distance from the corner `(x, z)` to `at`, in cells, in `f64` so that
+/// whole-cell distances are exact.
+fn distance2(x: usize, z: usize, at: [f32; 2]) -> f64 {
+    let dx = x as f64 - f64::from(at[0]);
+    let dz = z as f64 - f64::from(at[1]);
+    dx * dx + dz * dz
+}
+
+/// Applies `edit` to `heights`, the corners of a terrain `size` cells wide and deep,
+/// `x` fastest.
+pub(crate) fn apply(edit: &Edit, heights: &mut [f32], size: [u32; 2]) {
+    let w = size[0] as usize + 1;
+    let corners = heights
+        .iter_mut()
+        .enumerate()
+        .map(|(i, h)| (i % w, i / w, h));
+    match *edit {
+        Edit::Noise { noise, low, high } => {
+            for (x, z, h) in corners {
+                *h += low + (high - low) * noise.value(x as u32, z as u32);
+            }
+        }
+        Edit::Bump { at, radius, by } => {
+            let r2 = f64::from(radius) * f64::from(radius);
+            for (x, z, h) in corners {
+                let d2 = distance2(x, z, at);
+                if d2 < r2 {
+                    // 1 at the center, 0 at the radius, flat at both: one minus the
+                    // smoothstep of the distance.
+                    let t = (d2.sqrt() / f64::from(radius)) as f32;
+                    *h += by * (1.0 - t * t * (3.0 - 2.0 * t));
+                }
+            }
+        }
+        Edit::Flatten { at, radius, to } => {
+            let r2 = f64::from(radius) * f64::from(radius);
+            for (x, z, h) in corners {
+                if distance2(x, z, at) <= r2 {
+                    *h = to;
+                }
+            }
+        }
+        Edit::Set { at, to } => heights[at[1] as usize * w + at[0] as usize] = to,
+    }
+}

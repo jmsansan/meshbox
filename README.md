@@ -46,7 +46,8 @@ recolored into a palette derived from the first.
 | Derived models and modifiers | Available |
 | Solids from 2D grids: extrude and lathe | Available |
 | Heightmap terrain from a text grid: smooth, flat or terraced | Available |
-| Procedural heights, painting rules and chunks for physics | Planned (0.3) |
+| Procedural heights: seeded noise and edits | Available |
+| Terrain painting rules and chunks for physics | Planned (0.3) |
 | Seeded generators and scattering | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
@@ -426,6 +427,36 @@ each `cell=` meters wide (default 1).
   everywhere.
 - `skirt=DEPTH` closes the four sides with walls down to `DEPTH` meters below the
   lowest ground, for terrain seen at an edge.
+
+```meshbox
+palette field
+  g #6aa84f
+
+terrain hills 64x64 cell=1 palette=field key=g
+  noise   cell=16 octaves=3 roughness=50 seed=7 range=0..4
+  raise   at=20,30 radius=6 by=2
+  flatten at=40,10 radius=5 to=1
+  set     at=0,0 to=-1
+```
+
+Heights can also be made, or changed, by lines applied in the order written, each
+from where the previous left them (all 0 at the start); the `heights` grid is one of
+them, and adds its heights where it is written.
+
+- `noise cell=N range=LOW..HIGH [octaves=1] [roughness=50] [seed=0]` adds seeded value
+  noise, mapped to `LOW..HIGH` meters, with the parameter names of spritebox's
+  `texture`: lattice points `cell` corners apart (1 to 65536), each further octave
+  (up to 8) at half the spacing and `roughness` percent (0 to 100) of the previous
+  one's weight, and a `seed` from 0 to 2^64 - 1. Its random stream is SplitMix64 and
+  its blend a smoothstep, both computed in the crate: the same seed gives the same
+  heights on every platform, and a change to them is a breaking change noted in the
+  CHANGELOG.
+- `raise at=X,Z radius=R by=H` adds a smooth bump of `H` meters at the corner `X,Z`
+  (decimals allowed), falling to nothing at `R` cells along a smoothstep; `lower` digs
+  one.
+- `flatten at=X,Z radius=R to=H` sets every corner within `R` cells to `H` meters,
+  for building plots and paths.
+- `set at=X,Z to=H` sets one corner.
 
 A terrain is a model: it shares their names, and it exports, previews and appears in
 `meshbox.json` as they do, its origin the middle of the grid at height 0. No model can
