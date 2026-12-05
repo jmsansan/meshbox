@@ -202,7 +202,7 @@ impl Document {
                 format!("Variants are 1 to {MAX_VARIANTS}, not {n}"),
             ));
         }
-        let side = limits.max_voxel_side;
+        let side = limits.max_voxel_side.min(crate::text::MAX_EXACT_SIDE);
         let mut budget = limits.max_voxels;
         let mut models = Vec::new();
         let mut shape_models = Vec::new();
@@ -213,8 +213,9 @@ impl Document {
             let variant = format!("{name}_s{seed}");
             let tips = match made.grow(variant.clone(), seed, side, budget) {
                 Some(grown) => {
-                    let (model, tips) = grown
-                        .map_err(|e| Error::new(ErrorCode::LimitExceeded, e.message(&variant)))?;
+                    let (model, tips) = grown.map_err(|e| {
+                        Error::new(ErrorCode::LimitExceeded, e.message(made.noun(), &variant))
+                    })?;
                     budget -= model.cells.len() as u64;
                     order.push(Entry::Voxels(models.len()));
                     models.push(model);

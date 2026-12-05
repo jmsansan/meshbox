@@ -1370,7 +1370,27 @@ impl<'a> Parser<'a, '_> {
         // The model's options; the rest are the primitive's.
         let mut shape_tokens = vec![tokens[0]];
         let (mut palette, mut unit, mut origin) = (None, None, None);
+        if let Some(extra) = tokens.get(super::MAX_OPTIONS + 2) {
+            return Err(extra.error(
+                ErrorCode::Syntax,
+                format!("More than {} options", super::MAX_OPTIONS),
+            ));
+        }
         for &t in &tokens[2..] {
+            if let Some(key @ ("palette" | "unit" | "origin")) =
+                t.text.split_once('=').map(|(k, _)| k)
+            {
+                let given = match key {
+                    "palette" => palette.is_some(),
+                    "unit" => unit.is_some(),
+                    _ => origin.is_some(),
+                };
+                if given {
+                    return Err(
+                        t.error(ErrorCode::Syntax, format!("Option `{key}` is given twice"))
+                    );
+                }
+            }
             let value = |key: &str| Token {
                 text: &t.text[key.len() + 1..],
                 pos: t.at(key.chars().count() + 1),

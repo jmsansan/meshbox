@@ -280,3 +280,88 @@ fn errors_name_their_place() {
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::LimitExceeded);
 }
+
+/// Whether the model's voxels are all joined face to face.
+fn connected(m: &meshbox::VoxelModel) -> bool {
+    let [w, d, h] = m.size();
+    let solid: Vec<(u32, u32, u32)> = (0..h)
+        .flat_map(|y| (0..d).flat_map(move |z| (0..w).map(move |x| (x, y, z))))
+        .filter(|&(x, y, z)| m.voxel(x, y, z).is_some())
+        .collect();
+    let Some(&first) = solid.first() else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::from([first]);
+    let mut stack = vec![first];
+    while let Some((x, y, z)) = stack.pop() {
+        for p in [
+            (x.wrapping_sub(1), y, z),
+            (x + 1, y, z),
+            (x, y.wrapping_sub(1), z),
+            (x, y + 1, z),
+            (x, y, z.wrapping_sub(1)),
+            (x, y, z + 1),
+        ] {
+            if m.voxel(p.0, p.1, p.2).is_some() && seen.insert(p) {
+                stack.push(p);
+            }
+        }
+    }
+    seen.len() == solid.len()
+}
+
+#[test]
+fn bushes_are_one_piece_and_never_empty() {
+    for seed in 0..8 {
+        let d = doc(&format!(
+            "bush b palette=forest seed={seed} size=9x8x9 keys=g,G roughness=100\n"
+        ));
+        assert!(connected(d.model("b").unwrap()), "seed {seed}");
+    }
+    // Its middle stays even where the noise empties it.
+    let d = doc("bush b palette=forest seed=1 size=4x2x1 roughness=100 keys=g\n");
+    let m = d.model("b").unwrap();
+    assert!(m.solid_count() >= 1);
+    assert!(connected(m));
+}
+
+#[test]
+fn huge_bushes_are_refused_without_overflow() {
+    let limits = Limits {
+        max_voxel_side: 4_194_304,
+        ..Limits::default()
+    };
+    let e = Document::parse_with(
+        &format!("{PALETTES}bush b palette=forest size=4194304x4194304x4194304 keys=g\n"),
+        &limits,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded);
+    // A variant past the budget names a bush.
+    let d = doc("bush b palette=forest size=40x40x40 keys=g\n");
+    let tight = Limits {
+        max_voxels: 100_000,
+        ..Limits::default()
+    };
+    let e = d.variants_with("b", 3, &tight).unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded);
+    assert!(e.message.starts_with("Bush `b_s"), "{}", e.message);
+}
+
+#[test]
+fn rock_keys_shade_faces_not_shape() {
+    let one = doc("rock r palette=stone seed=4 size=8x8x8 keys=s\n");
+    let three = doc("rock r palette=stone seed=4 size=8x8x8 keys=m,s,S\n");
+    let (a, b) = (one.mesh("r").unwrap(), three.mesh("r").unwrap());
+    assert_eq!(a.positions, b.positions);
+    assert_ne!(a.uvs, b.uvs);
+    assert_eq!(
+        error("rock r palette=stone palette=forest size=4x4x4 keys=s\n"),
+        (ErrorCode::Syntax, 1, 22)
+    );
+    let many = (0..17).map(|i| format!(" x{i}=1")).collect::<String>();
+    assert_eq!(
+        error(&format!("rock r palette=stone size=4x4x4{many}\n")).0,
+        ErrorCode::Syntax
+    );
+}

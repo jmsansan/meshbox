@@ -607,7 +607,8 @@ fill `size` exactly, its pivot under its middle on the ground. Its faces are fla
 in three groups by how much they look up: `top`, `sides` and `bottom`. `keys=` shades
 them from the bottom up: one key for all, two for the rest and the top, three for
 the bottom, the sides and the top; `key=` and the group options work as on any
-primitive. A rock is watertight.
+primitive. A rock is closed: every edge is shared by two of its triangles (for a rock
+much smaller than its distance from the origin, `f32` rounding may merge corners).
 
 `bush NAME palette=P size=WxDxH keys=K,K,... [seed=0] [roughness=35] [dither=none]
 [flowers=K,K,...] [density=10] [unit=1/16]` grows a voxel model: an ellipsoid of
@@ -621,9 +622,9 @@ is under its middle, on the ground.
 Rocks and bushes are pinned as trees are: the same seed gives the same model on
 every platform and in every later 0.x version. `Document::generator(name)` gives a
 tree's, a bush's or a rock's seed and kind, and `Document::variants` and
-`meshbox render --model NAME --variants N` make them from other seeds: a rock model's
-rocks take the seeds that follow each of theirs. A bush counts toward `max_voxels`
-and `max_voxel_side` as a voxel model does.
+`meshbox render --model NAME --variants N` make them from the seeds that follow. Only
+a `rock` model is a generator: a model of primitives with rocks among them is not.
+A bush counts toward `max_voxels` and `max_voxel_side` as a voxel model does.
 
 ### Imports
 

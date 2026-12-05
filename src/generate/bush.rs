@@ -11,8 +11,9 @@
 //!    radius; `r` the roughness over 100; `v` the crate's lattice value
 //!    `random::lattice(seed, y / 2, x / 2, z / 2)` (integer halves), so the surface
 //!    is lumpy in blocks of two voxels.
-//! 3. Only the voxels joined face to face to the voxel at the ellipsoid's center stay,
-//!    so that nothing floats.
+//! 3. The voxel `(w / 2, floor(0.4 * h), d / 2)` (integer halves), the middle, is solid
+//!    whatever step 2 says, and only the voxels joined face to face to it stay, so that
+//!    nothing floats and a bush is never empty.
 //! 4. They are shaded across `keys` by height as a tree's leaves are, with or without
 //!    `dither=`.
 //! 5. Every solid voxel with an empty voxel (or the grid's edge) beside or above it is
@@ -22,7 +23,7 @@
 
 use crate::random::{Random, lattice};
 
-use super::tree::{Grown, TooLarge, shade};
+use super::tree::{Grown, TooLarge, check_volume, shade};
 
 /// A bush's parameters, keys as cell values (a key's index in the palette plus 1).
 #[derive(Clone, Debug, PartialEq)]
@@ -50,10 +51,7 @@ pub(crate) fn grow(
     if spec.size.iter().any(|&s| s > max_side) {
         return Err(TooLarge::Side(u64::from(max_side)));
     }
-    let count: u64 = spec.size.iter().map(|&s| u64::from(s)).product();
-    if count > max_voxels {
-        return Err(TooLarge::Voxels(max_voxels));
-    }
+    check_volume(spec.size, max_voxels)?;
     let [w, d, h] = spec.size.map(|s| s as usize);
     let index = |x: usize, y: usize, z: usize| (y * d + z) * w + x;
     // The center is low, so that the ground cuts a flat base.
@@ -76,15 +74,12 @@ pub(crate) fn grow(
             }
         }
     }
-    // Keep what is joined to the middle.
+    // Keep what is joined to the middle, which is always solid.
     const LEAF: u16 = u16::MAX;
     let mut cells = vec![0u16; w * d * h];
     let middle = (w / 2, (h as f64 * 0.4) as usize, d / 2);
-    let mut stack = Vec::new();
-    if solid[index(middle.0, middle.1, middle.2)] {
-        cells[index(middle.0, middle.1, middle.2)] = LEAF;
-        stack.push(middle);
-    }
+    cells[index(middle.0, middle.1, middle.2)] = LEAF;
+    let mut stack = vec![middle];
     while let Some((x, y, z)) = stack.pop() {
         let near = [
             (x.wrapping_sub(1), y, z),

@@ -16,7 +16,7 @@
 - Rock and bush generators (#30): the `rock` primitive (`size=`, `seed=`,
   `roughness=`, `facets=low|medium`, `keys=` shaded bottom, sides and top) is a
   displaced, subdivided icosahedron stretched to fill its size, flat-shaded and
-  watertight; `rock NAME palette=P ...` is a model of one. `bush NAME palette=P
+  closed; `rock NAME palette=P ...` is a model of one. `bush NAME palette=P
   size=WxDxH keys=...` grows a voxel blob of seeded noise inside a low ellipsoid,
   shaded by height (`dither=`), with seeded `flowers=` on `density` in 100 of its
   surface voxels. Both algorithms are pinned and documented in `src/generate/`, and

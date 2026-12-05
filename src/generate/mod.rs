@@ -54,6 +54,14 @@ impl Generated {
             Spec::Rock => "rock",
         }
     }
+    /// Its kind with a capital, to begin a message.
+    pub(crate) fn noun(&self) -> &'static str {
+        match self.spec {
+            Spec::Tree(_) => "Tree",
+            Spec::Bush(_) => "Bush",
+            Spec::Rock => "Rock",
+        }
+    }
     /// For a tree, the tips of its last branch level (the trunk's top when it has no
     /// branches), where its leaves are: `count^levels` points in voxels from the
     /// model's back, left, bottom corner, `[x, y, z]`. Empty for any other.

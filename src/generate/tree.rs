@@ -261,18 +261,7 @@ pub(crate) fn grow(
         return Err(TooLarge::Side(u64::from(max_side)));
     }
     let size = sides.map(|s| s as u32);
-    let count = size.iter().map(|&s| u64::from(s)).product::<u64>();
-    if count > max_voxels {
-        return Err(TooLarge::Voxels(max_voxels));
-    }
-    // Two bytes a voxel must fit in memory too, whatever the limits say.
-    let fits = usize::try_from(count)
-        .ok()
-        .and_then(|c| c.checked_mul(2))
-        .is_some_and(|bytes| bytes <= isize::MAX as usize);
-    if !fits {
-        return Err(TooLarge::Voxels(max_voxels));
-    }
+    check_volume(size, max_voxels)?;
     let [w, d, h] = size.map(|s| s as usize);
     let center = |i: usize, j: usize, k: usize| {
         [
@@ -498,17 +487,36 @@ pub(crate) fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], keys: &[u16], dith
 
 impl TooLarge {
     /// Why the tree named `name` was not made.
-    pub(crate) fn message(self, name: &str) -> String {
+    pub(crate) fn message(self, what: &str, name: &str) -> String {
         match self {
             TooLarge::Side(max) => {
-                format!("Tree `{name}` grows more than the limit of {max} voxels on a side")
+                format!("{what} `{name}` grows more than the limit of {max} voxels on a side")
             }
             TooLarge::Voxels(max) => {
-                format!("Tree `{name}` grows more voxels than the {max} left of the limit")
+                format!("{what} `{name}` grows more voxels than the {max} left of the limit")
             }
             TooLarge::Work(max) => format!(
-                "Tree `{name}` has parts that together test more than {max} voxels; make fewer or smaller branches or leaves"
+                "{what} `{name}` has parts that together test more than {max} voxels; make fewer or smaller branches or leaves"
             ),
         }
+    }
+}
+
+/// Whether a grid of `size` voxels fits within `max_voxels` and, at two bytes a voxel,
+/// in memory, whatever the limits say.
+pub(crate) fn check_volume(size: [u32; 3], max_voxels: u64) -> Result<(), TooLarge> {
+    let count = size
+        .iter()
+        .try_fold(1u64, |n, &s| n.checked_mul(u64::from(s)))
+        .filter(|&n| n <= max_voxels)
+        .ok_or(TooLarge::Voxels(max_voxels))?;
+    let fits = usize::try_from(count)
+        .ok()
+        .and_then(|c| c.checked_mul(2))
+        .is_some_and(|bytes| bytes <= isize::MAX as usize);
+    if fits {
+        Ok(())
+    } else {
+        Err(TooLarge::Voxels(max_voxels))
     }
 }

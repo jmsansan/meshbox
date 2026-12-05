@@ -38,7 +38,7 @@ const MAX_NAME: usize = 128;
 const MAX_ORIGIN: f32 = 65536.0;
 /// The largest side, in voxels: with an origin within [`MAX_ORIGIN`], every corner's
 /// distance from it is below 2^23, which `f32` holds exactly.
-const MAX_EXACT_SIDE: u32 = (1 << 23) - 65536;
+pub(crate) const MAX_EXACT_SIDE: u32 = (1 << 23) - 65536;
 /// The smallest and largest side of a voxel, in meters.
 const MIN_UNIT: f32 = 1.0 / 65536.0;
 const MAX_UNIT: f32 = 1024.0;
@@ -1109,10 +1109,12 @@ impl<'a> Parser<'a, '_> {
                         voxel_models[def_index] = Some(model);
                         generated.push(Generated { tips, ..made });
                     }
-                    Some(Err(e @ (TooLarge::Side(_) | TooLarge::Work(_)))) => self.errors.push(
-                        def.name
-                            .error(ErrorCode::LimitExceeded, e.message(def.name.text)),
-                    ),
+                    Some(Err(e @ (TooLarge::Side(_) | TooLarge::Work(_)))) => {
+                        self.errors.push(def.name.error(
+                            ErrorCode::LimitExceeded,
+                            e.message(made.noun(), def.name.text),
+                        ))
+                    }
                     // As for voxel models: not told again past an earlier error.
                     Some(Err(TooLarge::Voxels(_))) if self.errors.found() == 0 => {
                         self.errors.push(def.name.error(
