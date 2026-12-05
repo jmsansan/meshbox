@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-05)
+
+Terrain from heightmaps.
 
 - Heightmap terrain (#24): `terrain NAME WxD palette=P [cell=] [step=] [style=] [skirt=] [key=]`
   with a `heights` grid of one character a corner (`0`-`9`, then `a`-`z`, times
@@ -17,8 +19,8 @@
   `raise`, `lower` (smoothstep bumps), `flatten` and `set`, applied in order with the
   `heights` grid, which adds where it is written. A 256 by 256 terrain builds in well
   under 200 ms in release.
-  Terrain edits walk at most 16 times `max_voxels` corners in a document, octaves
-  counted.
+  Terrain edits walk at most 16 times `max_terrain_vertices` corners in a document
+  (#27), octaves counted.
 - Terrain painting (#26): `rule key=K` by `slope>D`, `slope<D`, `height>H` and
   `height<H`; `path key=K width=W points=X,Z ...`; `water level=H key=K`, a flat
   square over each cell below the level, last in the mesh (`Mesh::water_indices`)
@@ -30,13 +32,20 @@
   `N` by `N`-cell chunks, each a child node `NAME_cX_cZ` with its own mesh, the
   triangles of the whole mesh unchanged so that neighbors share edge positions and
   normals exactly (`Export::chunks`; a chunked terrain lists its nodes in
-  `meshbox.json`). `Document::terrain_heights` returns a `HeightGrid` in the order
-  and orientation of Rapier's `HeightField`, and `meshbox render` writes it as
+  `meshbox.json`). `Document::terrain_heights` returns a `HeightGrid` with the axes
+  and scale of Rapier's `HeightField` (row-major; Rapier's matrix is column-major), and `meshbox render` writes it as
   `terrain-NAME.heights` (little-endian `f32`), with a `heights` header in
   `meshbox.json` (`null` for other models). `Limits` gain `max_terrain_side`
   (default 1024) and `max_terrain_vertices` (default 4 Mi): terrain sides, corners
   and the bound on edits and painting now count against these rather than
   `max_voxel_side` and `max_voxels`.
+  Breaking: a `Limits` written field by field without `..Limits::default()` must
+  name the two new fields.
+- Showcase and release (#28): the showcase gains a 64 by 64 meadow with noise hills,
+  a plot flattened for the cottage, a path, a pond and dithered borders, exported in
+  16-cell chunks. Its new palette adds a row to the shared palette texture, so every
+  showcase mesh changes its UVs and golden hash, and the committed preview is
+  redrawn.
 
 ## 0.2.0 (2026-12-01)
 
