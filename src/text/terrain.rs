@@ -97,6 +97,7 @@ impl<'a> Parser<'a, '_> {
         // A terrain's corners are held as a grid's cells are: they count toward
         // `max_voxels` once the terrain is made; one terrain alone must fit.
         let corners = (u64::from(width) + 1) * (u64::from(depth) + 1);
+        let cells = u64::from(width) * u64::from(depth);
         let fits = usize::try_from(corners)
             .ok()
             .and_then(|c| c.checked_mul(8))
@@ -191,7 +192,7 @@ impl<'a> Parser<'a, '_> {
                                 self.errors.push(first.error(
                                     ErrorCode::LimitExceeded,
                                     format!(
-                                        "Terrain edits walk more corners than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
                                     ),
                                 ));
                             } else {
@@ -213,12 +214,12 @@ impl<'a> Parser<'a, '_> {
                             let max = self.limits.max_voxels.saturating_mul(MAX_EDIT_WORK);
                             self.terrain_work = self
                                 .terrain_work
-                                .saturating_add(corners.saturating_mul(passes));
+                                .saturating_add(cells.saturating_mul(passes));
                             if self.terrain_work > max {
                                 self.errors.push(first.error(
                                     ErrorCode::LimitExceeded,
                                     format!(
-                                        "Terrain edits walk more corners than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
+                                        "Terrain edits and painting walk more corners and cells than the limit of {max} ({MAX_EDIT_WORK} times `max_voxels`)"
                                     ),
                                 ));
                             } else {
@@ -911,7 +912,7 @@ fn paint_line<'a>(node: &Node<'a>) -> Parsed<PaintDef<'a>> {
                         return Err(twice(t));
                     }
                     let degrees = whole(value, 0, 89, "A slope in degrees")? as u32;
-                    let cos = f64::from(crate::primitive::turn(degrees, 360)[0]);
+                    let cos = crate::primitive::turn64(degrees, 360)[0];
                     slope = Some((compare, cos * cos));
                 }
                 "height" => {

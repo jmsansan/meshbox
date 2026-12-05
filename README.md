@@ -480,13 +480,14 @@ terrain meadow 32x32 palette=field key=g
   borders dither=bayer4
 ```
 
-Cells are painted in order: the `paint` grid or `key=`, then each `rule` and each
-`path` in the order written, on the heights the edits made.
+Cells are painted in order: the `paint` grid or `key=`, then each `rule` in the order
+written, then each `path`, on the heights the edits made.
 
 - `rule key=K [slope>D|slope<D] [height>H|height<H]` paints the cells that meet every
   condition given: a cell's slope, in whole degrees from 0 to 89, is that of the mean
   of its edges' rises along X and Z, and its height the mean of its corners, in
-  meters. Comparisons are strict.
+  meters. Comparisons are strict, but a slope within rounding of `D` degrees, such
+  as a ramp of exactly 45, may fall on either side.
 - `path key=K [width=W] points=X,Z X,Z ...` paints the cells whose centers lie within
   `W / 2` cells (default width 1) of the line through the centers of the cells named,
   up to 4096 points.
@@ -496,9 +497,11 @@ Cells are painted in order: the `paint` grid or `key=`, then each `rule` and eac
   own, `water`, blended.
 - `borders dither=bayer2|bayer4` splits each cell that meets a cell of another key,
   looking back, left, right then front, into 2 × 2 or 4 × 4 squares on its surface,
-  colored by an ordered (Bayer) dither between the two keys: half the squares along
-  the border take the neighbor's key, fewer further in, as pixel art dithers its
-  transitions. Off by default.
+  colored by an ordered (Bayer) dither between the two keys: in the `k`-th row of
+  squares from the border, counting from 0, the `(n - k) / 2` (rounded down) of
+  lowest Bayer threshold take the neighbor's key, so half the first row and fewer
+  further in, as pixel art dithers its transitions. The squares lie on the cell's own
+  two triangles, so the ground keeps its shape. Off by default.
 
 Rules and paths walk every cell, a path once a segment, and count with the edits
 toward the bound on their work.

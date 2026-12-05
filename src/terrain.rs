@@ -214,14 +214,22 @@ impl Terrain {
     /// The box around the terrain in grid space, `(min, max)`, found from its heights
     /// without meshing it.
     pub(crate) fn extent(&self) -> ([f32; 3], [f32; 3]) {
-        let low = match self.skirt {
+        let mut low = match self.skirt {
             Some(depth) => self.lowest() - depth,
             None => self.lowest(),
         };
-        let high = self
+        let mut high = self
             .heights
             .iter()
             .fold(f32::NEG_INFINITY, |m, &h| m.max(h));
+        // Water over any cell, whose level may be above the ground.
+        if let Some((level, _)) = self.water {
+            let [w, d] = self.size.map(|s| s as usize);
+            if (0..d).any(|z| (0..w).any(|x| self.under_water(x, z))) {
+                low = low.min(level);
+                high = high.max(level);
+            }
+        }
         let [w, d] = self.size.map(|s| s as f32);
         ([0.0, low, 0.0], [w, high, d])
     }
@@ -295,15 +303,11 @@ impl Terrain {
         let n = self.dither;
         let key = self.cell_key(x, z);
         let terraced = self.style == TerrainStyle::Terraced;
-        let (h00, h10, h01, h11) = (
-            self.h(x, z),
-            self.h(x + 1, z),
-            self.h(x, z + 1),
-            self.h(x + 1, z + 1),
-        );
+        let h = |dx: usize, dz: usize| f64::from(self.h(x + dx, z + dz));
+        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
         let top = self.top(x, z);
-        // `a * (1 - t) + b * t`: exactly `a` and `b` at the ends, so that the cell's
-        // corners and edges are those of its neighbors.
+        let main = self.main_diagonal(x, z);
+        // `a * (1 - t) + b * t`: exactly `a` and `b` at the ends.
         let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
         let normals = if self.style == TerrainStyle::Smooth {
             Some([
@@ -316,40 +320,72 @@ impl Terrain {
             None
         };
         let point = |i: u32, j: u32| -> ([f32; 3], [f32; 3]) {
-            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let (u, v) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            // On the cell's own two triangles, so that splitting it keeps its surface:
+            // computed in `f64` and rounded once, exact at the corners.
             let y = if terraced {
-                top
+                f64::from(top)
+            } else if main {
+                if u >= v {
+                    h00 + (h10 - h00) * u + (h11 - h10) * v
+                } else {
+                    h00 + (h01 - h00) * v + (h11 - h01) * u
+                }
+            } else if u + v <= 1.0 {
+                h00 + (h10 - h00) * u + (h01 - h00) * v
             } else {
-                mix(mix(h00, h10, u), mix(h01, h11, u), v)
-            };
+                h11 + (h01 - h11) * (1.0 - u) + (h10 - h11) * (1.0 - v)
+            } as f32;
+            let (uf, vf) = (u as f32, v as f32);
             let normal = match normals {
                 Some([n00, n10, n01, n11]) => normalize(
-                    [0, 1, 2].map(|c| mix(mix(n00[c], n10[c], u), mix(n01[c], n11[c], u), v)),
+                    [0, 1, 2].map(|c| mix(mix(n00[c], n10[c], uf), mix(n01[c], n11[c], uf), vf)),
                 ),
                 None => [0.0, 1.0, 0.0],
             };
-            ([x as f32 + u, y, z as f32 + v], normal)
+            ([x as f32 + uf, y, z as f32 + vf], normal)
         };
+        // The sub-quads along the border, row by row from it: in row `k`, the
+        // `(n - k) / 2` (rounded down) of lowest Bayer threshold take the neighbor's key:
+        // half at the border, fewer further in.
+        let mut swapped = vec![false; (n * n) as usize];
+        for k in 0..n {
+            let mut row: Vec<(u32, u32, u32)> = (0..n)
+                .map(|s| {
+                    let (i, j) = match side {
+                        0 => (s, k),
+                        1 => (k, s),
+                        2 => (n - 1 - k, s),
+                        _ => (s, n - 1 - k),
+                    };
+                    (crate::terrain_paint::bayer(n, i, j), i, j)
+                })
+                .collect();
+            row.sort_unstable();
+            for &(_, i, j) in row.iter().take(((n - k) / 2) as usize) {
+                swapped[(j * n + i) as usize] = true;
+            }
+        }
         for j in 0..n {
             for i in 0..n {
-                // How many sub-quads lie between this one and the border.
-                let k = match side {
-                    0 => j,
-                    1 => i,
-                    2 => n - 1 - i,
-                    _ => n - 1 - j,
+                let k_used = if swapped[(j * n + i) as usize] {
+                    other
+                } else {
+                    key
                 };
-                let b = crate::terrain_paint::bayer(n, i, j);
-                // The neighbor's key where `(b + 1/2) / n² < (n - k) / (2n)`: half of the
-                // sub-quads at the border, fewer further in.
-                let k_used = if 2 * b + 1 < n * (n - k) { other } else { key };
                 let c = [
                     point(i, j),
                     point(i, j + 1),
                     point(i + 1, j + 1),
                     point(i + 1, j),
                 ];
-                for t in [[0, 1, 2], [0, 2, 3]] {
+                // Split along the cell's diagonal, which the sub-quads on it follow.
+                let tris = if main {
+                    [[0, 1, 2], [0, 2, 3]]
+                } else {
+                    [[0, 1, 3], [3, 1, 2]]
+                };
+                for t in tris {
                     let corners = t.map(|q| c[q].0);
                     let face = if terraced {
                         [0.0, 1.0, 0.0]

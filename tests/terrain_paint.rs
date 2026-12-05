@@ -109,11 +109,11 @@ fn dithered_borders_split_the_cells_that_meet_another_key() {
     };
     // Without `borders`, two triangles a cell.
     assert_eq!(count("terrain t 2x1 palette=p\n  paint\n    gr\n"), (4, 2));
-    // Bayer 2: each cell four sub-quads; the green cell takes red in two, the red one
-    // green in one.
+    // Bayer 2: each cell four sub-quads; at the border, each cell takes the other key
+    // in one of its two, and none further in.
     assert_eq!(
         count("terrain t 2x1 palette=p\n  paint\n    gr\n  borders dither=bayer2\n"),
-        (16, 2 * (2 + 3))
+        (16, 2 * (1 + 3))
     );
     // Bayer 4: sixteen a cell; cells away from a border stay whole.
     let (tris, _) = count("terrain t 3x1 palette=p\n  paint\n    ggr\n  borders dither=bayer4\n");
@@ -152,7 +152,7 @@ terrain meadow 16x16 palette=p key=g
     for b in png::encode(&preview) {
         hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
     }
-    assert_eq!(hash, 0xf5f5_94fe_f17f_980f, "{hash:#x}");
+    assert_eq!(hash, 0xbbcf_16cc_1cf6_fd67, "{hash:#x}");
 }
 
 #[test]
@@ -205,4 +205,64 @@ fn painting_errors_name_their_place() {
         at(&format!("{t}  borders dither=bayer8\n")),
         (ErrorCode::Syntax, 2, 11)
     );
+}
+
+#[test]
+fn review_of_26_order_surface_falloff_and_bounds() {
+    // Paths come after every rule, wherever the rule is written.
+    let d = doc("terrain t 3x1 palette=p key=g\n  path key=s points=1,0\n  rule key=d height<1\n");
+    assert_eq!(keys(&d, "t"), ["dsd"]);
+    // A cell whose center is exactly half a width from a path's line is on it.
+    let d = doc("terrain t 13x10 palette=p key=g\n  path key=s width=2 points=0,0 12,9\n");
+    let t = d.terrain("t").unwrap();
+    for z in 0..10u32 {
+        for x in 0..13u32 {
+            // Distance from the center to the line 3z = ... through (0.5,0.5), (12.5,9.5).
+            let (cx, cz) = (x as f64, z as f64);
+            let cross = (cx * 9.0 - cz * 12.0).abs();
+            let on = cross <= 15.0;
+            assert_eq!(t.key(x, z) == Some('s'), on, "{x},{z}");
+        }
+    }
+    // A dithered cell keeps the surface of its two triangles: one high corner, split
+    // along the other diagonal, leaves the cell's center on the ground at 0.
+    for n in [2, 4] {
+        let text = format!(
+            "terrain t 2x1 step=1 style=flat palette=p\n  heights\n    400\n    000\n  paint\n    gr\n  borders dither=bayer{n}\n"
+        );
+        let mesh = doc(&text).mesh("t").unwrap();
+        let center = mesh
+            .positions
+            .iter()
+            .find(|p| p[0] == -0.5 && p[2] == 0.0)
+            .unwrap();
+        assert_eq!(center[1], 0.0, "bayer{n}");
+    }
+    // Fewer squares take the other key further from the border, never more.
+    let d = doc("terrain t 2x1 palette=p\n  paint\n    gr\n  borders dither=bayer4\n");
+    let mesh = d.mesh("t").unwrap();
+    let red = d.palette_texture().unwrap().unwrap().uv("p", 'r').unwrap();
+    let mut by_column = [0usize; 4];
+    for t in mesh.indices.chunks(3) {
+        let p: Vec<[f32; 3]> = t.iter().map(|&i| mesh.positions[i as usize]).collect();
+        let x = (p[0][0] + p[1][0] + p[2][0]) / 3.0;
+        if x < 0.0 && mesh.uvs[t[0] as usize] == red {
+            // The green cell's columns, from the border at x = 0 inward.
+            by_column[((-x) * 4.0) as usize] += 1;
+        }
+    }
+    // Two triangles a square: 2, 1, 1 and 0 squares.
+    assert_eq!(by_column, [4, 2, 2, 0]);
+    // Water above the ground is inside the preview.
+    let d = doc("terrain t 1x1 palette=p key=g\n  water level=10 key=w\n");
+    let t = d.terrain("t").unwrap();
+    assert!(t.is_under_water(0, 0));
+    let image = d
+        .preview(&PreviewOptions {
+            scale: 4,
+            grid: false,
+        })
+        .unwrap();
+    // The front view is as tall as the water is high: 10 cells at 4 pixels.
+    assert!(image.height() > 40, "{}", image.height());
 }

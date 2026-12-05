@@ -52,28 +52,29 @@ pub(crate) fn bayer(n: u32, i: u32, j: u32) -> u32 {
     }
 }
 
-/// Applies the rules and paths of `steps`, in order, to the terrain's cells.
+/// Applies the rules of `steps`, in order, then its paths, in order, to the terrain's
+/// cells.
 pub(crate) fn paint(terrain: &mut Terrain, steps: &[Paint]) {
     let [w, d] = terrain.size.map(|s| s as usize);
     for step in steps {
-        match step {
-            Paint::Rule(rule) => {
-                for z in 0..d {
-                    for x in 0..w {
-                        if meets(terrain, rule, x, z) {
-                            terrain.cells[z * w + x] = rule.key;
-                        }
+        if let Paint::Rule(rule) = step {
+            for z in 0..d {
+                for x in 0..w {
+                    if meets(terrain, rule, x, z) {
+                        terrain.cells[z * w + x] = rule.key;
                     }
                 }
             }
-            Paint::Path(path) => {
-                let r = f64::from(path.width) / 2.0;
-                for z in 0..d {
-                    for x in 0..w {
-                        let c = [x as f64 + 0.5, z as f64 + 0.5];
-                        if near(&path.points, c, r * r) {
-                            terrain.cells[z * w + x] = path.key;
-                        }
+        }
+    }
+    for step in steps {
+        if let Paint::Path(path) = step {
+            let r = f64::from(path.width) / 2.0;
+            for z in 0..d {
+                for x in 0..w {
+                    let c = [x as f64 + 0.5, z as f64 + 0.5];
+                    if near(&path.points, c, r * r) {
+                        terrain.cells[z * w + x] = path.key;
                     }
                 }
             }
@@ -115,25 +116,30 @@ fn meets(t: &Terrain, rule: &Rule, x: usize, z: usize) -> bool {
 }
 
 /// Whether `c` is within `sqrt(r2)` of the polyline through the centers of the cells
-/// `points`.
+/// `points`. Inside a segment, the distance is measured as `cross² <= r2 · length²`,
+/// without a division, so that a cell exactly at the edge of a path is on it.
 fn near(points: &[[f32; 2]], c: [f64; 2], r2: f64) -> bool {
     let p = |i: usize| [f64::from(points[i][0]) + 0.5, f64::from(points[i][1]) + 0.5];
-    if points.len() == 1 {
-        let a = p(0);
+    let to_point = |a: [f64; 2]| {
         let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
-        return dx * dx + dz * dz <= r2;
+        dx * dx + dz * dz <= r2
+    };
+    if points.len() == 1 {
+        return to_point(p(0));
     }
     (1..points.len()).any(|i| {
         let (a, b) = (p(i - 1), p(i));
         let (ux, uz) = (b[0] - a[0], b[1] - a[1]);
         let (vx, vz) = (c[0] - a[0], c[1] - a[1]);
         let length2 = ux * ux + uz * uz;
-        let t = if length2 == 0.0 {
-            0.0
+        let along = vx * ux + vz * uz;
+        if along <= 0.0 || length2 == 0.0 {
+            to_point(a)
+        } else if along >= length2 {
+            to_point(b)
         } else {
-            ((vx * ux + vz * uz) / length2).clamp(0.0, 1.0)
-        };
-        let (dx, dz) = (vx - t * ux, vz - t * uz);
-        dx * dx + dz * dz <= r2
+            let cross = vx * uz - vz * ux;
+            cross * cross <= r2 * length2
+        }
     })
 }
