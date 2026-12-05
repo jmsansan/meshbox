@@ -7,6 +7,7 @@ use super::{
     Header, MAX_UNIT, MIN_UNIT, ModelDef, Parsed, Parser, decimal, first_error, length,
     no_children, palette_key,
 };
+use crate::generate::bush::BushSpec;
 use crate::generate::tree::{LeafStyle, Leaves, MAX_TIPS, TreeSpec};
 use crate::{Error, ErrorCode};
 
@@ -192,13 +193,13 @@ impl<'a> Parser<'a, '_> {
             unit: unit.unwrap_or(1.0 / 16.0),
             levels: Vec::new(),
             body_ok,
-            tree: Some(TreeDef {
+            generator: Some(GenDef::Tree(TreeDef {
                 seed: seed.unwrap_or(0),
                 spec,
                 trunk_key,
                 branch_key,
                 leaf_keys,
-            }),
+            })),
         });
         self.order.push(super::Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -353,4 +354,195 @@ fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Vec<Token<'a>>> {
         dither,
     });
     Ok(keys)
+}
+
+/// A generator as written: a tree or a bush.
+pub(crate) enum GenDef<'a> {
+    Tree(TreeDef<'a>),
+    Bush(BushDef<'a>),
+}
+
+impl GenDef<'_> {
+    /// The directive, for messages.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            GenDef::Tree(_) => "tree",
+            GenDef::Bush(_) => "bush",
+        }
+    }
+}
+
+/// A bush as written: its parameters and the tokens of its keys.
+pub(crate) struct BushDef<'a> {
+    pub seed: u64,
+    /// The keys are empty until resolved.
+    pub spec: BushSpec,
+    pub keys: Vec<Token<'a>>,
+    pub flowers: Vec<Token<'a>>,
+}
+
+/// `a,b,c`: keys, each one character, from 1 to `max` of them.
+fn key_list<'a>(list: Token<'a>, max: usize, what: &str) -> Parsed<Vec<Token<'a>>> {
+    let mut keys = Vec::new();
+    let mut offset = 0;
+    for part in list.text.split(',') {
+        let token = Token {
+            text: part,
+            pos: list.at(offset),
+        };
+        if part.is_empty() {
+            return Err(Error::at(
+                token.pos,
+                ErrorCode::Syntax,
+                "Expected a key between commas",
+            ));
+        }
+        keys.push(key(token)?);
+        offset += part.chars().count() + 1;
+    }
+    if keys.len() > max {
+        return Err(list.error(
+            ErrorCode::InvalidArgument,
+            format!("{what} have at most {max} keys"),
+        ));
+    }
+    Ok(keys)
+}
+
+impl<'a> Parser<'a, '_> {
+    /// `bush NAME palette=P size=WxDxH keys=... [seed=] [roughness=] [dither=]
+    /// [flowers=...] [density=] [unit=]` (#30).
+    pub(super) fn bush(&mut self, node: &Node<'a>) -> Parsed<()> {
+        no_children(node, "a bush")?;
+        let mut header = Header::new(node, "bush")?;
+        let name = header.name;
+        if let Some(extra) = header.args.first() {
+            return Err(extra.error(
+                ErrorCode::Syntax,
+                format!("Unexpected `{}` after the bush's name", extra.text),
+            ));
+        }
+        let last = node.line.tokens[node.line.tokens.len() - 1];
+        let palette = header
+            .option("palette")
+            .ok_or_else(|| {
+                last.end_error("Expected `palette=NAME`: the palette of the bush's keys".to_owned())
+            })
+            .and_then(|p| super::check_name(p).map(|_| p));
+        let size = header
+            .option("size")
+            .ok_or_else(|| last.end_error("Expected `size=WxDxH`, such as `10x7x10`".to_owned()))
+            .and_then(|t| super::size::<3>(t, self.limits.max_voxel_side, "10x7x10"));
+        let keys = header
+            .option("keys")
+            .ok_or_else(|| {
+                last.end_error(
+                    "Expected `keys=`: the bush's keys, from the lowest to the highest, such as `keys=g,G`"
+                        .to_owned(),
+                )
+            })
+            .and_then(|t| key_list(t, 16, "Bushes"));
+        let seed = header
+            .option("seed")
+            .map(|t| whole(t, 0, u64::MAX, "A seed"))
+            .transpose();
+        let roughness = header
+            .option("roughness")
+            .map(|t| whole(t, 0, 100, "A bush's roughness, in percent,"))
+            .transpose();
+        let dither = header.option("dither").map(dither).transpose();
+        let flowers = header
+            .option("flowers")
+            .map(|t| key_list(t, 16, "Flowers"))
+            .transpose();
+        let density = header
+            .option("density")
+            .map(|t| whole(t, 0, 100, "A density of flowers per 100 surface voxels"))
+            .transpose();
+        let unit = header.option("unit").map(voxel_unit).transpose();
+        let rest = header.finish(
+            "bush",
+            "`palette=`, `size=`, `keys=`, `seed=`, `roughness=`, `dither=`, `flowers=`, `density=` or `unit=`",
+        );
+        first_error([
+            palette.as_ref().err(),
+            size.as_ref().err(),
+            keys.as_ref().err(),
+            seed.as_ref().err(),
+            roughness.as_ref().err(),
+            dither.as_ref().err(),
+            flowers.as_ref().err(),
+            density.as_ref().err(),
+            unit.as_ref().err(),
+            rest.as_ref().err(),
+        ])?;
+        let (
+            Ok(palette),
+            Ok(size),
+            Ok(keys),
+            Ok(seed),
+            Ok(roughness),
+            Ok(dither),
+            Ok(flowers),
+            Ok(density),
+            Ok(unit),
+        ) = (
+            palette, size, keys, seed, roughness, dither, flowers, density, unit,
+        )
+        else {
+            return Err(name.error(ErrorCode::Syntax, "Malformed bush"));
+        };
+        self.models.push(ModelDef {
+            name,
+            size: [0; 3],
+            palette,
+            origin: None,
+            unit: unit.unwrap_or(1.0 / 16.0),
+            levels: Vec::new(),
+            body_ok: true,
+            generator: Some(GenDef::Bush(BushDef {
+                seed: seed.unwrap_or(0),
+                spec: BushSpec {
+                    size,
+                    keys: Vec::new(),
+                    dither: dither.unwrap_or(0),
+                    roughness: roughness.unwrap_or(35) as u32,
+                    flowers: Vec::new(),
+                    density: density.unwrap_or(10) as u32,
+                },
+                keys,
+                flowers: flowers.unwrap_or_default(),
+            })),
+        });
+        self.order.push(super::Def::Voxels(self.models.len() - 1));
+        Ok(())
+    }
+}
+
+/// `dither=none|bayer2|bayer4`: the side of the Bayer matrix, or 0.
+fn dither(t: Token) -> Parsed<u32> {
+    match t.text {
+        "none" => Ok(0),
+        "bayer2" => Ok(2),
+        "bayer4" => Ok(4),
+        _ => Err(t.error(
+            ErrorCode::InvalidArgument,
+            format!("A dither is `none`, `bayer2` or `bayer4`, not `{}`", t.text),
+        )),
+    }
+}
+
+/// `unit=`: a voxel's side in meters.
+fn voxel_unit(t: Token) -> Parsed<f32> {
+    let u = length(t)?;
+    if !(MIN_UNIT..=MAX_UNIT).contains(&u) {
+        return Err(t.error(
+            ErrorCode::InvalidArgument,
+            format!(
+                "A voxel's side is 1/65536 to {MAX_UNIT} meters, not `{}`",
+                t.text
+            ),
+        ));
+    }
+    Ok(u)
 }

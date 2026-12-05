@@ -53,7 +53,8 @@ its heights for a physics engine.
 | Terrain painting: rules, paths, water and dithered borders | Available |
 | Terrain chunks and heights for physics | Available |
 | Seeded tree generator with variants | Available |
-| Rock and bush generators, scattering over terrain | Planned (0.4) |
+| Seeded rock and bush generators | Available |
+| Scattering over terrain | Planned (0.4) |
 | Rigid animation with pivots and clips | Planned (0.5) |
 | Materials and game-ready vertex data | Planned (0.6) |
 
@@ -192,6 +193,7 @@ voxels.
 | `cone` | `radius=`, `height=`, `segments=` | the center of its base | `bottom`, `sides` |
 | `sphere` | `radius=`, `segments=`, `rings=` (2 to 64, default half the segments, at least 2) | its center | `top` and `bottom` (the caps), `sides` |
 | `plane` | `size=WxD` | its minimum corner; one-sided, facing +Y | none |
+| `rock` | `size=WxDxH`, `seed=`, `roughness=` (0 to 60, default 40), `facets=low` or `medium`, `keys=` | the middle of its base | `top`, `bottom`, `sides` |
 
 - `key=` colors the whole shape. A group's option overrides it for those faces;
   `sides=` sets every group between the top and the bottom, and a named side (such
@@ -569,12 +571,62 @@ used as voxel models are. Sizes are in voxels.
   from the lowest to the highest, with `dither=bayer2` or `bayer4` an ordered dither
   between them. Leaves fill only the voxels the wood leaves empty.
 
-`Document::tree(name)` gives its seed and the tips of its branches;
+`Document::generator(name)` gives its seed and the tips of its branches;
 `Document::variants(name, n)` grows it from the `n` seeds `seed..seed + n` into a
 document of models named `NAME_sSEED`, and `Document::preview_grid_with` draws them
 in a grid, as `meshbox render --model NAME --variants N` does. A tree counts toward
 `max_voxels` as a voxel model does, and its sides toward `max_voxel_side`; a tree
 whose parts together test more than 2^26 voxels is refused before it is drawn.
+
+### Rocks and bushes
+
+```meshbox
+palette stone
+  s #5c6370
+  S #8f97a3
+  m #3e4450
+
+palette forest
+  g #2f5e2a
+  G #4f8a3a
+  h #7fb24e
+  r #c8463c
+  y #e8c23a
+
+rock boulder palette=stone seed=3 size=12x8x10 roughness=40 facets=low keys=m,s,S
+bush shrub palette=forest seed=5 size=10x7x10 keys=g,G,h flowers=r,y density=10 dither=bayer2
+```
+
+`rock NAME palette=P [unit=1/16] [origin=] size=WxDxH [seed=0] [roughness=40]
+[facets=low] keys=K[,K[,K]]` is a model of one `rock` primitive, which models of
+primitives may also use (with `at=`, `rotate=` and the other placing options): an
+icosahedron whose 12 corners are pushed out or in by up to `roughness / 2` percent,
+then split `facets` times (`low` once, 80 triangles; `medium` twice, 320), each new
+corner moved by a seeded amount that halves with every split, and last stretched to
+fill `size` exactly, its pivot under its middle on the ground. Its faces are flat,
+in three groups by how much they look up: `top`, `sides` and `bottom`. `keys=` shades
+them from the bottom up: one key for all, two for the rest and the top, three for
+the bottom, the sides and the top; `key=` and the group options work as on any
+primitive. With opaque keys a rock is closed: every edge is shared by two of its
+triangles (unless the rock is much smaller than its distance from the origin, where
+`f32` rounding may merge corners).
+
+`bush NAME palette=P size=WxDxH keys=K,K,... [seed=0] [roughness=35] [dither=none]
+[flowers=K,K,...] [density=10] [unit=1/16]` grows a voxel model: an ellipsoid of
+`size` voxels with its center low, so that the ground cuts a flat base, its surface
+made lumpy by seeded noise in blocks of two voxels (`roughness` from 0 to 100
+percent). Only what is joined to its middle stays, and the column under its middle
+is always solid, so it is never empty, nothing floats and it stands on the ground. Its voxels
+are shaded by height across `keys`, dithered as a tree's leaves are, and about
+`density` in 100 of its surface voxels become one of the `flowers` keys. Its origin
+is under its middle, on the ground.
+
+Rocks and bushes are pinned as trees are: the same seed gives the same model on
+every platform and in every later 0.x version. `Document::generator(name)` gives a
+tree's, a bush's or a rock's seed and kind, and `Document::variants` and
+`meshbox render --model NAME --variants N` make them from the seeds that follow. Only
+a `rock` model is a generator: a model of primitives with rocks among them is not.
+A bush counts toward `max_voxels` and `max_voxel_side` as a voxel model does.
 
 ### Imports
 
@@ -749,7 +801,7 @@ declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, 
 
 ## Limitations
 
-- Rock and bush generators, scattering, animation and materials are planned (see the
+- Scattering, animation and materials are planned (see the
   table above). Rotations are whole degrees.
 - Faces are colors from the palette texture; there is no ambient occlusion or
   per-key material yet.

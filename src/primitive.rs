@@ -48,6 +48,14 @@ pub(crate) enum Kind {
     },
     /// `[width, depth]`, one-sided, facing +Y.
     Plane([f32; 2]),
+    /// A seeded low-poly rock (#30): `[width, depth, height]`, its seed, roughness in
+    /// percent and splits of its icosahedron (1 or 2).
+    Rock {
+        size: [f32; 3],
+        seed: u64,
+        roughness: u32,
+        facets: u32,
+    },
 }
 
 /// The face groups whose key can be set apart from the shape's.
@@ -103,7 +111,9 @@ impl Kind {
             Kind::Box(_) => &[Top, Bottom, Front, Back, Left, Right],
             Kind::Wedge(_) => &[Top, Bottom, Back, Left, Right],
             Kind::Prism(_) => &[Top, Bottom, Front, Back],
-            Kind::Cylinder { .. } | Kind::Sphere { .. } => &[Top, Bottom, Sides],
+            Kind::Cylinder { .. } | Kind::Sphere { .. } | Kind::Rock { .. } => {
+                &[Top, Bottom, Sides]
+            }
             Kind::Cone { .. } => &[Bottom, Sides],
             Kind::Plane(_) => &[],
         }
@@ -119,6 +129,7 @@ impl Kind {
             Kind::Cone { .. } => "cone",
             Kind::Sphere { .. } => "sphere",
             Kind::Plane(_) => "plane",
+            Kind::Rock { .. } => "rock",
         }
     }
 }
@@ -407,6 +418,29 @@ fn faces(shape: &Shape) -> Vec<Face> {
             }
             faces
         }
+        Kind::Rock {
+            size,
+            seed,
+            roughness,
+            facets,
+        } => {
+            // Its triangles face outward already; each is keyed by how much it faces up.
+            let faces = crate::generate::rock::triangles(shape.at, size, seed, roughness, facets)
+                .into_iter()
+                .map(|t| {
+                    let n = normalize(cross_of(&t));
+                    let group = if n[1] > 1.0 / 3.0 {
+                        Top
+                    } else if n[1] < -1.0 / 3.0 {
+                        Bottom
+                    } else {
+                        Sides
+                    };
+                    face(t.to_vec(), group)
+                })
+                .collect();
+            return place_faces(shape, faces);
+        }
         Kind::Plane([w, d]) => {
             let (x0, x1, z0, z1) = (ax, ax + w, az, az + d);
             // One-sided, so it keeps its own winding: it faces +Y.
@@ -635,6 +669,24 @@ pub(crate) fn bounds(shapes: &[Shape]) -> ([f32; 3], [f32; 3]) {
                 )
             }
             Kind::Plane([w, d]) => ([ax, ay, az], [ax + w, ay, az + d]),
+            Kind::Rock {
+                size,
+                seed,
+                roughness,
+                facets,
+            } => {
+                let mut lo = [f32::INFINITY; 3];
+                let mut hi = [f32::NEG_INFINITY; 3];
+                for t in crate::generate::rock::triangles(shape.at, size, seed, roughness, facets) {
+                    for c in t {
+                        for i in 0..3 {
+                            lo[i] = lo[i].min(c[i]);
+                            hi[i] = hi[i].max(c[i]);
+                        }
+                    }
+                }
+                (lo, hi)
+            }
         };
         let (lo, hi) = match &shape.place {
             Some(place) => mapped_box(lo, hi, |c| placed(c, shape.at, place)),

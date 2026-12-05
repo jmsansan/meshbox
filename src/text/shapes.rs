@@ -29,7 +29,7 @@ pub(super) const MAX_SCALE: f32 = 1024.0;
 /// The smallest scale of a part along an axis.
 pub(super) const MIN_SCALE: f32 = 1.0 / 1024.0;
 
-const KINDS: &str = "`box`, `wedge`, `prism`, `cylinder`, `cone`, `sphere` or `plane`";
+const KINDS: &str = "`box`, `wedge`, `prism`, `cylinder`, `cone`, `sphere`, `plane` or `rock`";
 
 /// A model of primitives as written, before its keys are looked up in its palette.
 pub(crate) struct ShapeModelDef<'a> {
@@ -42,6 +42,8 @@ pub(crate) struct ShapeModelDef<'a> {
     pub smooth: bool,
     /// `crease=`: the parts' default crease, in degrees.
     pub crease: u32,
+    /// Whether it is a `rock` model (#30), whose rocks make variants.
+    pub rock: bool,
 }
 
 /// A line of a model: a part, named or not.
@@ -321,6 +323,7 @@ impl<'a> Parser<'a, '_> {
             parts,
             smooth,
             crease: creased.unwrap_or(CREASE),
+            rock: false,
         });
         self.order.push(Def::Shapes(self.shape_models.len() - 1));
         Ok(())
@@ -598,6 +601,51 @@ fn shape<'a>(
                 }
             }
         }
+        "rock" => {
+            let size = options.required("size", node, "the rock's size, such as `12x8x10`")?;
+            let size = extents::<3>(size, "12x8x10")?;
+            let seed = match options.take("seed") {
+                Some(t) => t
+                    .text
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|_| t.text.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(|| {
+                        t.error(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "A seed is a whole number from 0 to 2^64 - 1, not `{}`",
+                                t.text
+                            ),
+                        )
+                    })?,
+                None => 0,
+            };
+            let roughness = options
+                .take("roughness")
+                .map(|t| count(t, 0, 60, "Roughness, in percent,"))
+                .transpose()?
+                .unwrap_or(40);
+            let facets = match options.take("facets") {
+                None => 1,
+                Some(t) => match t.text {
+                    "low" => 1,
+                    "medium" => 2,
+                    _ => {
+                        return Err(t.error(
+                            ErrorCode::InvalidArgument,
+                            format!("Facets are `low` or `medium`, not `{}`", t.text),
+                        ));
+                    }
+                },
+            };
+            Kind::Rock {
+                size,
+                seed,
+                roughness,
+                facets,
+            }
+        }
         other => {
             return Err(keyword.error(
                 ErrorCode::Syntax,
@@ -610,10 +658,29 @@ fn shape<'a>(
         .map(place)
         .transpose()?
         .unwrap_or([0.0; 3]);
-    let key = options.required("key", node, "the palette key of the whole shape")?;
+    // A rock may take `keys=` instead: shaded from its bottom to its top.
+    let shades = match kind {
+        Kind::Rock { .. } => options.take("keys").map(shade_keys).transpose()?,
+        _ => None,
+    };
+    let key = match &shades {
+        Some(list) => list[0],
+        None => options.required("key", node, "the palette key of the whole shape")?,
+    };
     let groups = kind.groups();
     let sides = options.take("sides");
     let mut keys = [key; 7];
+    if let Some(list) = &shades {
+        // One key: all; two: bottom and sides, then top; three: bottom, sides, top.
+        let last = list[list.len() - 1];
+        for (i, g) in Group::ALL.iter().enumerate() {
+            match g {
+                Group::Top => keys[i] = last,
+                Group::Sides if list.len() == 3 => keys[i] = list[1],
+                _ => {}
+            }
+        }
+    }
     // `sides=` first, then each group by name, which wins over it.
     if let Some(sides) = sides {
         if groups.is_empty() {
@@ -651,6 +718,7 @@ fn shape<'a>(
         let mut allowed = match kind {
             Kind::Box(_) | Kind::Wedge(_) | Kind::Prism(_) | Kind::Plane(_) => "`size=`, ",
             Kind::Sphere { .. } => "`radius=`, `segments=`, `rings=`, ",
+            Kind::Rock { .. } => "`size=`, `seed=`, `roughness=`, `facets=`, `keys=`, ",
             _ => "`radius=`, `height=`, `segments=`, ",
         }
         .to_owned();
@@ -1259,4 +1327,124 @@ fn fits_f32(m: &ShapeModel) -> bool {
         && m.uses
             .iter()
             .all(|u| finite(meters(u.at)) && u.transform.linear.iter().all(|r| finite(*r)))
+}
+
+/// A rock's `keys=a,b[,c]`: one to three keys, from the faces that look down to those
+/// that look up.
+fn shade_keys(token: Token) -> Parsed<Vec<Token>> {
+    let mut keys = Vec::new();
+    let mut offset = 0;
+    for part in token.text.split(',') {
+        let t = Token {
+            text: part,
+            pos: token.at(offset),
+        };
+        if part.chars().count() != 1 {
+            return Err(t.error(
+                ErrorCode::Syntax,
+                format!("A key is one character, not `{part}`"),
+            ));
+        }
+        keys.push(t);
+        offset += part.chars().count() + 1;
+    }
+    if keys.len() > 3 {
+        return Err(token.error(
+            ErrorCode::InvalidArgument,
+            "A rock has one to three keys: its bottom, its sides and its top",
+        ));
+    }
+    Ok(keys)
+}
+
+impl<'a> Parser<'a, '_> {
+    /// `rock NAME palette=P [unit=] [origin=] size=WxDxH [seed=] [roughness=] [facets=]
+    /// keys=...` (#30): a model of one rock, its options those of the `rock` primitive.
+    pub(super) fn rock_model(&mut self, node: &Node<'a>) -> Parsed<()> {
+        no_children(node, "a rock")?;
+        let tokens = &node.line.tokens;
+        let name = *tokens
+            .get(1)
+            .ok_or_else(|| tokens[0].end_error("Expected a name for the rock".to_owned()))?;
+        check_name(name)?;
+        // The model's options; the rest are the primitive's.
+        let mut shape_tokens = vec![tokens[0]];
+        let (mut palette, mut unit, mut origin) = (None, None, None);
+        if let Some(extra) = tokens.get(super::MAX_OPTIONS + 2) {
+            return Err(extra.error(
+                ErrorCode::Syntax,
+                format!("More than {} options", super::MAX_OPTIONS),
+            ));
+        }
+        for &t in &tokens[2..] {
+            if let Some(key @ ("palette" | "unit" | "origin")) =
+                t.text.split_once('=').map(|(k, _)| k)
+            {
+                let given = match key {
+                    "palette" => palette.is_some(),
+                    "unit" => unit.is_some(),
+                    _ => origin.is_some(),
+                };
+                if given {
+                    return Err(
+                        t.error(ErrorCode::Syntax, format!("Option `{key}` is given twice"))
+                    );
+                }
+            }
+            let value = |key: &str| Token {
+                text: &t.text[key.len() + 1..],
+                pos: t.at(key.chars().count() + 1),
+            };
+            match t.text.split_once('=').map(|(k, _)| k) {
+                Some("palette") if palette.is_none() => palette = Some(value("palette")),
+                Some("unit") if unit.is_none() => unit = Some(value("unit")),
+                Some("origin") if origin.is_none() => origin = Some(value("origin")),
+                _ => shape_tokens.push(t),
+            }
+        }
+        let palette = palette.ok_or_else(|| {
+            tokens[tokens.len() - 1]
+                .end_error("Expected `palette=NAME`: the palette of the rock's keys".to_owned())
+        })?;
+        check_name(palette)?;
+        let unit = match unit {
+            Some(t) => {
+                let u = length(t)?;
+                if !(MIN_UNIT..=MAX_UNIT).contains(&u) {
+                    return Err(t.error(
+                        ErrorCode::InvalidArgument,
+                        format!("A unit is 1/65536 to {MAX_UNIT} meters, not `{}`", t.text),
+                    ));
+                }
+                u
+            }
+            None => 1.0 / 16.0,
+        };
+        let origin = match origin {
+            Some(t) => {
+                let v = vector(t)?;
+                if v.iter().any(|c| c.abs() > MAX_ORIGIN) {
+                    return Err(t.error(
+                        ErrorCode::InvalidArgument,
+                        format!("An origin is within {MAX_ORIGIN} units on each axis"),
+                    ));
+                }
+                Some(v)
+            }
+            None => None,
+        };
+        let what = body(node, &shape_tokens)?;
+        self.shape_models.push(ShapeModelDef {
+            name,
+            palette,
+            origin,
+            unit,
+            parts: vec![PartDef { name: None, what }],
+            smooth: false,
+            crease: CREASE,
+            rock: true,
+        });
+        self.order.push(Def::Shapes(self.shape_models.len() - 1));
+        Ok(())
+    }
 }

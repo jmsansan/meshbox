@@ -1,9 +1,10 @@
-use crate::generate::Tree;
+use crate::generate::Generated;
 use crate::mesh::Mesh;
 use crate::model::{self, Built};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
+use crate::primitive::{self as primitive, Kind};
 use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
@@ -28,8 +29,8 @@ pub struct Document {
     pub(crate) models: Vec<VoxelModel>,
     pub(crate) shape_models: Vec<ShapeModel>,
     pub(crate) terrains: Vec<Terrain>,
-    /// The trees, each also a voxel model of the same name.
-    pub(crate) trees: Vec<Tree>,
+    /// The models made by generators, each also a model of the same name.
+    pub(crate) generated: Vec<Generated>,
     /// Every model, of voxels or of primitives, in definition order.
     pub(crate) order: Vec<Entry>,
 }
@@ -154,19 +155,21 @@ impl Document {
         self.terrains.iter().find(|t| t.name == name)
     }
 
-    /// The trees, in definition order; each is also a voxel model of the same name.
-    pub fn trees(&self) -> &[Tree] {
-        &self.trees
+    /// The models made by generators (`tree`, `bush` and `rock`), in definition order;
+    /// each is also a model of the same name.
+    pub fn generators(&self) -> &[Generated] {
+        &self.generated
     }
 
-    /// The tree named `name`.
-    pub fn tree(&self, name: &str) -> Option<&Tree> {
-        self.trees.iter().find(|t| t.name == name)
+    /// The generated model named `name`: its generator, seed and, for a tree, tips.
+    pub fn generator(&self, name: &str) -> Option<&Generated> {
+        self.generated.iter().find(|t| t.name == name)
     }
 
     /// The variants of the generated model named `name`, within the default
-    /// [`Limits`]: a document with the same palettes whose models are the model grown
+    /// [`Limits`]: a document with the same palettes whose models are the model made
     /// from the `n` seeds `seed..seed + n` (wrapping), named `NAME_sSEED`, in order.
+    /// A rock model's rocks each add the same number to their own seeds.
     ///
     /// ```
     /// let document = meshbox::Document::parse(
@@ -185,7 +188,7 @@ impl Document {
     /// The variants of the generated model named `name`, within `limits`: their voxels
     /// count together toward `max_voxels`. `n` is 1 to [`MAX_VARIANTS`].
     pub fn variants_with(&self, name: &str, n: u32, limits: &Limits) -> Result<Document> {
-        let tree = self.tree(name).ok_or_else(|| {
+        let made = self.generator(name).ok_or_else(|| {
             let message = if self.find(name).is_ok() {
                 format!("Model `{name}` is not generated from a seed, so it has no variants")
             } else {
@@ -199,32 +202,55 @@ impl Document {
                 format!("Variants are 1 to {MAX_VARIANTS}, not {n}"),
             ));
         }
-        let side = limits.max_voxel_side;
+        let side = limits.max_voxel_side.min(crate::text::MAX_EXACT_SIDE);
         let mut budget = limits.max_voxels;
-        let mut models = Vec::with_capacity(n as usize);
-        let mut trees = Vec::with_capacity(n as usize);
+        let mut models = Vec::new();
+        let mut shape_models = Vec::new();
+        let mut order = Vec::with_capacity(n as usize);
+        let mut generated = Vec::with_capacity(n as usize);
         for i in 0..n {
-            let seed = tree.seed.wrapping_add(u64::from(i));
+            let seed = made.seed.wrapping_add(u64::from(i));
             let variant = format!("{name}_s{seed}");
-            let (model, tips) = tree
-                .grow(variant.clone(), seed, side, budget)
-                .map_err(|e| Error::new(ErrorCode::LimitExceeded, e.message(&variant)))?;
-            budget -= model.cells.len() as u64;
-            trees.push(Tree {
+            let tips = match made.grow(variant.clone(), seed, side, budget) {
+                Some(grown) => {
+                    let (model, tips) = grown.map_err(|e| {
+                        Error::new(ErrorCode::LimitExceeded, e.message(made.noun(), &variant))
+                    })?;
+                    budget -= model.cells.len() as u64;
+                    order.push(Entry::Voxels(models.len()));
+                    models.push(model);
+                    tips
+                }
+                None => {
+                    let mut model = self.shape_model(name).cloned().ok_or_else(|| {
+                        Error::new(ErrorCode::UnknownName, format!("Unknown model `{name}`"))
+                    })?;
+                    model.name = variant.clone();
+                    for shape in &mut model.shapes {
+                        if let Kind::Rock { seed, .. } = &mut shape.kind {
+                            *seed = seed.wrapping_add(u64::from(i));
+                        }
+                    }
+                    model.bounds = primitive::bounds(&model.shapes);
+                    order.push(Entry::Shapes(shape_models.len()));
+                    shape_models.push(model);
+                    Vec::new()
+                }
+            };
+            generated.push(Generated {
                 name: variant,
                 seed,
                 tips,
-                ..tree.clone()
+                ..made.clone()
             });
-            models.push(model);
         }
         Ok(Document {
             palettes: self.palettes.clone(),
-            order: (0..models.len()).map(Entry::Voxels).collect(),
+            order,
             models,
-            shape_models: Vec::new(),
+            shape_models,
             terrains: Vec::new(),
-            trees,
+            generated,
         })
     }
 

@@ -261,18 +261,7 @@ pub(crate) fn grow(
         return Err(TooLarge::Side(u64::from(max_side)));
     }
     let size = sides.map(|s| s as u32);
-    let count = size.iter().map(|&s| u64::from(s)).product::<u64>();
-    if count > max_voxels {
-        return Err(TooLarge::Voxels(max_voxels));
-    }
-    // Two bytes a voxel must fit in memory too, whatever the limits say.
-    let fits = usize::try_from(count)
-        .ok()
-        .and_then(|c| c.checked_mul(2))
-        .is_some_and(|bytes| bytes <= isize::MAX as usize);
-    if !fits {
-        return Err(TooLarge::Voxels(max_voxels));
-    }
+    check_volume(size, max_voxels)?;
     let [w, d, h] = size.map(|s| s as usize);
     let center = |i: usize, j: usize, k: usize| {
         [
@@ -426,7 +415,7 @@ pub(crate) fn grow(
                 }
             }
         }
-        shade(&mut cells, [w, d, h], l);
+        shade(&mut cells, [w, d, h], &l.keys, l.dither);
     }
     let origin = [-corner[0] as f32, 0.0, -corner[2] as f32];
     let tips = tips
@@ -461,8 +450,9 @@ fn each(first: usize, last: i64) -> impl Iterator<Item = usize> {
 const BAYER2: [[u32; 2]; 2] = [[0, 2], [3, 1]];
 const BAYER4: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
-/// Gives the leaf voxels (marked `u16::MAX`) their keys by height.
-fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
+/// Gives the leaf voxels (marked `u16::MAX`) their `keys` by height, dithered with a
+/// Bayer matrix of side `dither` (2 or 4) or not (0).
+pub(crate) fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], keys: &[u16], dither: u32) {
     let layer = w * d;
     let rows: Vec<usize> = (0..h)
         .filter(|&j| cells[j * layer..(j + 1) * layer].contains(&u16::MAX))
@@ -470,7 +460,7 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
     let (Some(&low), Some(&high)) = (rows.first(), rows.last()) else {
         return;
     };
-    let n = leaves.keys.len();
+    let n = keys.len();
     for j in low..=high {
         let fraction = if high == low {
             0.0
@@ -483,13 +473,13 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
                 if *cell != u16::MAX {
                     continue;
                 }
-                let threshold = match leaves.dither {
+                let threshold = match dither {
                     2 => (f64::from(BAYER2[(k + j) % 2][(i + j) % 2]) + 0.5) / 4.0,
                     4 => (f64::from(BAYER4[(k + j) % 4][(i + j) % 4]) + 0.5) / 16.0,
                     _ => 0.5,
                 };
                 let at = (fraction * (n - 1) as f64 + threshold).floor() as usize;
-                *cell = leaves.keys[at.min(n - 1)];
+                *cell = keys[at.min(n - 1)];
             }
         }
     }
@@ -497,17 +487,36 @@ fn shade(cells: &mut [u16], [w, d, h]: [usize; 3], leaves: &Leaves) {
 
 impl TooLarge {
     /// Why the tree named `name` was not made.
-    pub(crate) fn message(self, name: &str) -> String {
+    pub(crate) fn message(self, what: &str, name: &str) -> String {
         match self {
             TooLarge::Side(max) => {
-                format!("Tree `{name}` grows more than the limit of {max} voxels on a side")
+                format!("{what} `{name}` grows more than the limit of {max} voxels on a side")
             }
             TooLarge::Voxels(max) => {
-                format!("Tree `{name}` grows more voxels than the {max} left of the limit")
+                format!("{what} `{name}` grows more voxels than the {max} left of the limit")
             }
             TooLarge::Work(max) => format!(
-                "Tree `{name}` has parts that together test more than {max} voxels; make fewer or smaller branches or leaves"
+                "{what} `{name}` has parts that together test more than {max} voxels; make fewer or smaller branches or leaves"
             ),
         }
+    }
+}
+
+/// Whether a grid of `size` voxels fits within `max_voxels` and, at two bytes a voxel,
+/// in memory, whatever the limits say.
+pub(crate) fn check_volume(size: [u32; 3], max_voxels: u64) -> Result<(), TooLarge> {
+    let count = size
+        .iter()
+        .try_fold(1u64, |n, &s| n.checked_mul(u64::from(s)))
+        .filter(|&n| n <= max_voxels)
+        .ok_or(TooLarge::Voxels(max_voxels))?;
+    let fits = usize::try_from(count)
+        .ok()
+        .and_then(|c| c.checked_mul(2))
+        .is_some_and(|bytes| bytes <= isize::MAX as usize);
+    if fits {
+        Ok(())
+    } else {
+        Err(TooLarge::Voxels(max_voxels))
     }
 }
