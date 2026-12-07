@@ -373,7 +373,7 @@ fn view(
     Ok(image)
 }
 
-fn check_scale(options: &PreviewOptions) -> Result<()> {
+pub(crate) fn check_scale(options: &PreviewOptions) -> Result<()> {
     if !(1..=32).contains(&options.scale) {
         return Err(Error::new(
             ErrorCode::InvalidArgument,
@@ -444,7 +444,7 @@ pub(crate) fn sheet(
     }
     for (scene, frame, row_height) in scene_rows {
         label_font::draw(&mut sheet, MARGIN, y, &scene.label, LABEL);
-        let image = scene_view(scene, &frame, limits)?;
+        let image = scene_view(doc, scene, &frame, limits)?;
         copy(
             &mut sheet,
             &image,
@@ -540,47 +540,69 @@ fn copy(sheet: &mut Image, view: &Image, x: u32, y: u32) {
     }
 }
 
-/// A scatter drawn whole: its terrain and every instance on it, in the terrain's
-/// units, under a label.
-pub(crate) struct Scene {
+/// A scatter's scene planned: its label and box in the terrain's units, and whether
+/// its instances fit within `max_triangles`. Its triangles are made when it is drawn,
+/// one scene at a time.
+pub(crate) struct Scene<'a> {
+    scatter: &'a Scatter,
     label: String,
     min: [f32; 3],
     max: [f32; 3],
-    opaque: Vec<Tri>,
-    clear: Vec<Tri>,
+    instances: bool,
 }
 
-/// The scene of `scatter`: the triangles of its terrain, then of each instance,
-/// scaled, turned about Y and moved onto the terrain, at most `max_triangles` in all.
-pub(crate) fn scene(doc: &Document, scatter: &Scatter, limits: &Limits) -> Result<Scene> {
+impl Scene<'_> {
+    /// Whether its instances fit within `max_triangles`; when they do not, a sheet
+    /// draws the terrain alone.
+    pub(crate) fn fits(&self) -> bool {
+        self.instances
+    }
+}
+
+/// Visits the triangles of `scatter`'s scene in the terrain's units, opaque or not:
+/// the terrain's, then with `instances` each instance's, scaled, turned about Y and
+/// moved onto the terrain. Returns whether the instances were visited: not when the
+/// scene would have more than `max_triangles`, counted before any is visited.
+fn visit_scene(
+    doc: &Document,
+    scatter: &Scatter,
+    limits: &Limits,
+    instances: bool,
+    f: &mut dyn FnMut(&Tri, bool),
+) -> Result<bool> {
     let max = limits.max_triangles;
-    let over = || {
-        Error::new(
-            ErrorCode::LimitExceeded,
-            format!(
-                "The scene of scatter `{}` has more triangles than the limit of {max}",
-                scatter.name()
-            ),
-        )
-    };
     let ground = doc.find(scatter.terrain())?;
     let (at, cell) = model::placement(doc, ground);
-    let (mut opaque, mut clear) =
+    let (opaque, clear) =
         model::triangles(doc, ground, max).ok_or_else(|| too_many(scatter.terrain(), limits))?;
     let mut count = (opaque.len() + clear.len()) as u64;
+    opaque.iter().for_each(|t| f(t, false));
+    clear.iter().for_each(|t| f(t, true));
+    drop((opaque, clear));
+    if !instances {
+        return Ok(false);
+    }
+    // Each model's triangles, counted for all its instances before any is visited;
+    // together they are fewer than the limit.
     let made = doc.scatter_variants(scatter, limits)?;
+    let mut models = Vec::with_capacity(scatter.groups().len());
     for g in scatter.groups() {
         let from = doc.group_document(&made, g);
         let entry = from.find(g.model())?;
-        let (origin, unit) = model::placement(from, entry);
-        let (o, c) = model::triangles(from, entry, max).ok_or_else(over)?;
+        let Some((o, c)) = model::triangles(from, entry, max) else {
+            return Ok(false);
+        };
         let each = (o.len() + c.len()) as u64;
         count = count.saturating_add(each.saturating_mul(g.instances().len() as u64));
         if count > max {
-            return Err(over());
+            return Ok(false);
         }
+        models.push((model::placement(from, entry), o, c));
+    }
+    for (g, ((origin, unit), o, c)) in scatter.groups().iter().zip(&models) {
         for i in g.instances() {
-            // A turn about Y, `[0, sin θ/2, 0, cos θ/2]`: cos θ and sin θ.
+            // A turn about Y, `[0, sin θ/2, 0, cos θ/2]`: cos θ and sin θ, turning +X
+            // toward -Z as glTF does.
             let [_, qy, _, qw] = i.rotation;
             let (cos, sin) = (qw * qw - qy * qy, 2.0 * qw * qy);
             let turn = |v: [f32; 3]| [cos * v[0] + sin * v[2], v[1], cos * v[2] - sin * v[0]];
@@ -594,33 +616,63 @@ pub(crate) fn scene(doc: &Document, scatter: &Scatter, limits: &Limits) -> Resul
                 normal: turn(t.normal),
                 color: t.color,
             };
-            opaque.extend(o.iter().map(place));
-            clear.extend(c.iter().map(place));
+            o.iter().for_each(|t| f(&place(t), false));
+            c.iter().for_each(|t| f(&place(t), true));
         }
     }
+    Ok(true)
+}
+
+/// Plans the scene of `scatter`: its box, and whether its instances fit.
+pub(crate) fn scene<'a>(
+    doc: &Document,
+    scatter: &'a Scatter,
+    limits: &Limits,
+) -> Result<Scene<'a>> {
     let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for t in opaque.iter().chain(&clear) {
+    let instances = visit_scene(doc, scatter, limits, true, &mut |t, _| {
         for q in t.corners {
             for a in 0..3 {
                 min[a] = min[a].min(q[a]);
                 max[a] = max[a].max(q[a]);
             }
         }
+    })?;
+    if !instances {
+        // The box of the terrain alone.
+        (min, max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        visit_scene(doc, scatter, limits, false, &mut |t, _| {
+            for q in t.corners {
+                for a in 0..3 {
+                    min[a] = min[a].min(q[a]);
+                    max[a] = max[a].max(q[a]);
+                }
+            }
+        })?;
     }
     if min[0] > max[0] {
         (min, max) = ([0.0; 3], [0.0; 3]);
     }
-    Ok(Scene {
-        label: format!(
-            "{} on {}: {} instances",
+    let count = scatter.instance_count();
+    let label = if instances {
+        format!(
+            "{} on {}: {count} instances",
             scatter.name(),
-            scatter.terrain(),
-            scatter.instance_count()
-        ),
+            scatter.terrain()
+        )
+    } else {
+        format!(
+            "{} on {}: {count} instances (not drawn: over the triangle limit)",
+            scatter.name(),
+            scatter.terrain()
+        )
+    };
+    Ok(Scene {
+        scatter,
+        label,
         min,
         max,
-        opaque,
-        clear,
+        instances,
     })
 }
 
@@ -629,23 +681,35 @@ fn scene_frame(scene: &Scene, options: &PreviewOptions) -> Frame {
     Frame::new(View::Iso, scene.min, scene.max, options.scale)
 }
 
-/// A scene's 3/4 view.
-fn scene_view(scene: &Scene, frame: &Frame, limits: &Limits) -> Result<Image> {
-    render(
-        frame,
-        &shape_triangles(frame, &scene.opaque),
-        &shape_triangles(frame, &scene.clear),
+/// A scene's 3/4 view, its triangles made now.
+fn scene_view(doc: &Document, scene: &Scene, frame: &Frame, limits: &Limits) -> Result<Image> {
+    let (mut opaque, mut clear) = (Vec::new(), Vec::new());
+    visit_scene(
+        doc,
+        scene.scatter,
         limits,
-    )
+        scene.instances,
+        &mut |t, translucent| {
+            if frame.facing(t.normal) {
+                let lit = (t.corners, shade_normal(t.color, t.normal));
+                if translucent {
+                    clear.push(lit);
+                } else {
+                    opaque.push(lit);
+                }
+            }
+        },
+    )?;
+    render(frame, &opaque, &clear, limits)
 }
 
 /// A scene alone: its label above its 3/4 view.
 pub(crate) fn scene_sheet(
+    doc: &Document,
     scene: &Scene,
     options: &PreviewOptions,
     limits: &Limits,
 ) -> Result<Image> {
-    check_scale(options)?;
     let frame = scene_frame(scene, options);
     limits.check_image(frame.width, frame.height)?;
     let width = (2 * MARGIN).saturating_add(frame.width.max(label_font::width(&scene.label)));
@@ -653,7 +717,7 @@ pub(crate) fn scene_sheet(
     let mut sheet = Image::new_with(width, height, limits)?;
     sheet.fill_rect(0, 0, width, height, BACKGROUND);
     label_font::draw(&mut sheet, MARGIN, MARGIN, &scene.label, LABEL);
-    let image = scene_view(scene, &frame, limits)?;
+    let image = scene_view(doc, scene, &frame, limits)?;
     copy(
         &mut sheet,
         &image,
@@ -661,4 +725,67 @@ pub(crate) fn scene_sheet(
         MARGIN + label_font::HEIGHT + LABEL_GAP,
     );
     Ok(sheet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `q v q*` for a unit quaternion `[x, y, z, w]`, as glTF turns a node.
+    fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let u = [q[0], q[1], q[2]];
+        let t = cross(u, v).map(|c| 2.0 * c);
+        let ut = cross(u, t);
+        [0, 1, 2].map(|i| v[i] + q[3] * t[i] + ut[i])
+    }
+
+    #[test]
+    fn scene_instances_turn_as_gltf_turns_them() {
+        // A long box toward +X, so that a turn shows.
+        let doc = Document::parse(
+            "palette p\n  g #4f8a3a\n  s #8f97a3\n\
+             terrain field 6x6 cell=2 palette=p key=g\n  noise cell=3 range=0..1\n\
+             model stick palette=p unit=0.5\n  box size=4x1x1 key=s\n\
+             scatter s on=field seed=3\n  place stick spacing=2 density=0.3 rotate=random scale=0.5..2\n",
+        )
+        .unwrap();
+        let scatter = doc.scatter("s").unwrap();
+        let limits = Limits::default();
+        let mut tris = Vec::new();
+        assert!(visit_scene(&doc, scatter, &limits, true, &mut |t, _| tris.push(*t)).unwrap());
+        let ground = doc.find("field").unwrap();
+        let (at, cell) = model::placement(&doc, ground);
+        let skip = model::triangles(&doc, ground, u64::MAX)
+            .map(|(o, c)| o.len() + c.len())
+            .unwrap();
+        let stick = doc.find("stick").unwrap();
+        let (origin, unit) = model::placement(&doc, stick);
+        let (own, _) = model::triangles(&doc, stick, u64::MAX).unwrap();
+        let instances = scatter.groups()[0].instances();
+        assert!(instances.len() > 1);
+        assert!(instances.iter().any(|i| i.rotation[1].abs() > 0.3));
+        assert_eq!(tris.len(), skip + own.len() * instances.len());
+        for (j, i) in instances.iter().enumerate() {
+            for (k, t) in own.iter().enumerate() {
+                let got = tris[skip + j * own.len() + k];
+                for (q, g) in t.corners.iter().zip(got.corners) {
+                    let meters = rotate(
+                        i.rotation,
+                        [0, 1, 2].map(|a| (q[a] - origin[a]) * unit * i.scale),
+                    );
+                    for a in 0..3 {
+                        let want = at[a] + (i.translation[a] + meters[a]) / cell;
+                        assert!((want - g[a]).abs() < 1e-4, "{want} vs {}", g[a]);
+                    }
+                }
+            }
+        }
+    }
 }

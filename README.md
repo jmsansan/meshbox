@@ -537,17 +537,20 @@ corners but may differ between them. `meshbox render` writes the heights as
 ### Seeds and stability
 
 Everything random in meshbox, terrain noise, trees, rocks, bushes and scatters,
-draws from one stream of the crate's own: SplitMix64, seeded from the `seed=` you
-write, with the floating-point steps written out in the crate rather than left to a
-platform's math library (no `sin`, `cos` or `powf`: turns come from the crate's own
-series). So a seed is a name for a result:
+comes from SplitMix64 of the crate's own (a stream, or its finalizer as a hash of a
+lattice point), seeded from the `seed=` you write, with the floating-point steps
+written out in the crate rather than left to a platform's math library (no `sin`,
+`cos` or `powf`: turns come from the crate's own series). So a seed is a name for a
+result:
 
-- The same text and seed give the same voxels, meshes, instances and preview pixels
-  on every platform, WebAssembly included, and in every later 0.x version.
+- The same text and seed give the same voxels, meshes and instances on every
+  platform, WebAssembly included, and in every later 0.x version until one whose
+  CHANGELOG notes a change.
 - Each algorithm is pinned and documented where it lives (`src/noise.rs`,
   `src/generate/`, `src/scatter.rs`), and tests hold its output to a committed hash,
   run on Linux and on `wasm32-wasip1` in CI.
-- A change to any of them is a breaking change and is noted in the CHANGELOG.
+- A change to any of them is a breaking change, made only in a new 0.x version and
+  noted in its CHANGELOG.
 - Seeds after a generator's own are its variants (`NAME_sSEED`), so a family of trees
   is one model and a count.
 
@@ -754,7 +757,8 @@ imports (or 256, whichever is less).
   fixed-point software rasterizer: the same pixels on every platform. After the
   models, a row per scatter draws its scene: a 3/4 view of the terrain with every
   instance on it (`Document::preview_scatter` alone), `scale` pixels a terrain cell;
-  a scene's triangles, every instance's counted, are within `max_triangles`.
+  a scene's triangles, every instance's counted, are within `max_triangles`, or the
+  sheet draws its terrain alone and says so.
 
 ## Writing models with an assistant
 

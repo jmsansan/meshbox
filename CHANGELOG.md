@@ -10,8 +10,8 @@ Seeded generators and scattering.
   `dither=bayer2|bayer4`) lines grows a voxel model from the crate's random stream
   (SplitMix64) and its own trigonometric series: the algorithm is pinned and
   documented in `src/generate/tree.rs`, so the same seed gives the same voxels on
-  every platform and later 0.x version, and a change is noted here. `Document::trees`,
-  `Document::tree` and `Tree` (seed and branch tips); `Document::variants` grows the
+  every platform and later 0.x version, and a change is noted here. `Document::generators`,
+  `Document::generator` and `Generated` (seed, kind and branch tips); `Document::variants` grows the
   seeds `seed..seed + n` as models `NAME_sSEED` (at most `MAX_VARIANTS`, 256);
   `Document::preview_grid_with` draws models' 3/4 views in a grid; and
   `meshbox render --model NAME --variants N` writes the variants and their grid.
@@ -22,10 +22,8 @@ Seeded generators and scattering.
   size=WxDxH keys=...` grows a voxel blob of seeded noise inside a low ellipsoid,
   shaded by height (`dither=`), standing on the ground, with seeded `flowers=` on `density` in 100 of its
   surface voxels. Both algorithms are pinned and documented in `src/generate/`, and
-  both have variants (`Document::variants`, `render --variants`).
-- Breaking, unreleased: `Tree` is now `Generated`, with `kind()` (`"tree"`, `"bush"`
-  or `"rock"`), and `Document::trees` and `Document::tree` are
-  `Document::generators` and `Document::generator`.
+  both have variants (`Document::variants`, `render --variants`). `Generated::kind()` is
+  `"tree"`, `"bush"` or `"rock"`.
 - Scattering over terrain (#31): `scatter NAME on=TERRAIN [seed=] [instancing=gpu|nodes]`
   with `place MODEL spacing= density=` lines (`slope<D`, `height=LOW..HIGH`,
   `avoid=K,...`, `near=MODEL:DIST`, `variants=N`, `rotate=random`, `scale=LOW..HIGH`
@@ -40,7 +38,8 @@ Seeded generators and scattering.
 - Scene previews (#32): `Document::preview_scatter` and `preview_scatter_with` draw a
   scatter's terrain with every instance on it in a 3/4 view, its triangles within
   `max_triangles`; `Document::preview` and `meshbox render` (without `--model`) end
-  the sheet with a scene per scatter.
+  the sheet with a scene per scatter; a scene whose instances are over
+  `max_triangles` draws its terrain alone there, and says so.
 - The showcase grows an oak, a shrub and a boulder from seeds and scatters their
   variants over the meadow, off the path and out of the pond; the README gains a
   section on seeds and the stability promise.

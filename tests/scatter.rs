@@ -507,3 +507,37 @@ fn the_scene_draws_the_terrain_and_its_instances() {
         ErrorCode::LimitExceeded
     );
 }
+
+#[test]
+fn a_scene_over_the_limit_draws_its_terrain_alone_in_the_sheet() {
+    let d = doc(FOREST);
+    let options = PreviewOptions {
+        scale: 2,
+        grid: true,
+    };
+    let ground = d.mesh("meadow").unwrap().indices.len() as u64 / 3;
+    let oak = d.mesh("oak").unwrap().indices.len() as u64 / 3;
+    // Room for every model's row, not for the whole forest.
+    let tight = Limits {
+        max_triangles: ground.max(oak) * 3,
+        ..Limits::default()
+    };
+    let sheet = d.preview_with(&options, &tight).unwrap();
+    let full = d.preview_with(&options, &Limits::default()).unwrap();
+    assert_ne!(sheet, full);
+    assert_eq!(
+        d.preview_scatter_with("forest", &options, &tight)
+            .unwrap_err()
+            .code,
+        ErrorCode::LimitExceeded
+    );
+    // A bad scale is refused before any scene is made.
+    let bad = PreviewOptions {
+        scale: 0,
+        grid: true,
+    };
+    assert_eq!(
+        d.preview_scatter("forest", &bad).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+}

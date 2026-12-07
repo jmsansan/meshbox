@@ -496,8 +496,11 @@ impl Document {
     }
 
     /// The preview sheet of every model and every scatter's scene, within `limits`:
-    /// each scene counts toward `max_triangles` on its own.
+    /// each scene counts toward `max_triangles` on its own, and a scene whose instances
+    /// do not fit draws its terrain alone, saying so in its label. Scenes are made one
+    /// at a time, as they are drawn.
     pub fn preview_with(&self, options: &PreviewOptions, limits: &Limits) -> Result<Image> {
+        preview::check_scale(options)?;
         let models = self.order.clone();
         let scenes = self
             .scatters
@@ -538,8 +541,18 @@ impl Document {
         limits: &Limits,
     ) -> Result<Image> {
         let scatter = self.find_scatter(name)?;
+        preview::check_scale(options)?;
         let scene = preview::scene(self, scatter, limits)?;
-        preview::scene_sheet(&scene, options, limits)
+        if !scene.fits() {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "The scene of scatter `{name}` has more triangles than the limit of {}",
+                    limits.max_triangles
+                ),
+            ));
+        }
+        preview::scene_sheet(self, &scene, options, limits)
     }
 
     /// The preview sheet of the models named in `names`, in that order, within

@@ -302,11 +302,7 @@ impl Graph {
                 .iter()
                 .fold(1usize, |sum, u| sum.saturating_add(count[&u.model]));
             count.insert(e, n);
-            let (origin, unit) = match doc.source(e) {
-                Source::Voxels(m) => (m.origin, m.unit),
-                Source::Shapes(m) => (m.origin, m.unit),
-                Source::Terrain(t) => (t.origin(), t.cell),
-            };
+            let (origin, unit) = placement(doc, e);
             models.insert(
                 e,
                 GraphModel {
