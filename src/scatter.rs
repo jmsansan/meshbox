@@ -31,10 +31,16 @@
 use crate::random::{Random, mix};
 use crate::terrain::{Terrain, TerrainStyle};
 
-/// The most darts a `place` line throws.
-pub(crate) const MAX_DARTS: u64 = 1 << 22;
-/// The most instances a scatter places.
-pub(crate) const MAX_INSTANCES: usize = 1 << 16;
+/// The most darts the `place` lines of a document throw, all scatters together.
+pub(crate) const MAX_DARTS: u64 = 1 << 24;
+/// The most instances a document's scatters place, all together.
+pub(crate) const MAX_INSTANCES: usize = 1 << 18;
+
+/// What is left of a document's darts and instances.
+pub(crate) struct Budget {
+    pub darts: u64,
+    pub instances: usize,
+}
 
 /// How a scatter's glb draws its instances.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -160,8 +166,9 @@ pub(crate) struct Place {
     pub avoid: Vec<char>,
     /// Whether each cell is open, `x` fastest, rows from the back.
     pub mask: Option<Vec<bool>>,
-    /// An earlier line's index and the distance from its instances.
-    pub near: Option<(usize, f64)>,
+    /// The earlier lines that place the model named, and the distance from their
+    /// instances.
+    pub near: Option<(Vec<usize>, f64)>,
     pub rotate: bool,
     pub scale: Option<(f64, f64)>,
 }
@@ -169,9 +176,9 @@ pub(crate) struct Place {
 /// Why a scatter could not be placed: the line, and what.
 #[derive(Debug)]
 pub(crate) enum TooMany {
-    /// More than [`MAX_DARTS`] darts on that line.
+    /// More than [`MAX_DARTS`] darts in the document, reached on that line.
     Darts(usize),
-    /// More than [`MAX_INSTANCES`] instances, reached on that line.
+    /// More than [`MAX_INSTANCES`] instances in the document, reached on that line.
     Instances(usize),
 }
 
@@ -288,6 +295,7 @@ pub(crate) fn scatter(
     instancing: Instancing,
     seed: u64,
     places: &[Place],
+    budget: &mut Budget,
 ) -> Result<Scatter, TooMany> {
     let [w, d] = terrain.size.map(|s| s as usize);
     let cell = f64::from(terrain.cell);
@@ -296,25 +304,29 @@ pub(crate) fn scatter(
     let mut placed: Vec<Placed> = Vec::new();
     for (i, place) in places.iter().enumerate() {
         let n = darts(place.density, size);
-        if n > MAX_DARTS {
+        if n > budget.darts {
             return Err(TooMany::Darts(i));
         }
+        budget.darts -= n;
         let mut random = Random::new(mix(seed ^ (i as u64 + 1)));
         // Every instance so far, in buckets of this line's spacing.
         let mut spaced = Buckets::new(place.spacing);
         for p in &placed {
             spaced.insert(p.point);
         }
-        let near = place.near.map(|(line, r)| {
-            let mut b = Buckets::new(r);
-            for p in placed.iter().filter(|p| p.line == line) {
+        let near = place.near.as_ref().map(|(lines, r)| {
+            let mut b = Buckets::new(*r);
+            for p in placed.iter().filter(|p| lines.contains(&p.line)) {
                 b.insert(p.point);
             }
-            (b, r)
+            (b, *r)
         });
         for _ in 0..n {
-            let x = unit53(&mut random) * size[0];
-            let z = unit53(&mut random) * size[1];
+            // Where the instance will stand, as the `f32` it is written in.
+            let x =
+                f64::from((unit53(&mut random) * size[0] - size[0] / 2.0) as f32) + size[0] / 2.0;
+            let z =
+                f64::from((unit53(&mut random) * size[1] - size[1] / 2.0) as f32) + size[1] / 2.0;
             let (gx, gz) = (x / cell, z / cell);
             let cx = (gx.floor() as usize).min(w - 1);
             let cz = (gz.floor() as usize).min(d - 1);
@@ -355,9 +367,10 @@ pub(crate) fn scatter(
             if spaced.any_within([x, z], place.spacing, false) {
                 continue;
             }
-            if placed.len() == MAX_INSTANCES {
+            if budget.instances == 0 {
                 return Err(TooMany::Instances(i));
             }
+            budget.instances -= 1;
             let variant = if place.variants > 1 {
                 ((unit53(&mut random) * f64::from(place.variants)) as u32).min(place.variants - 1)
             } else {
@@ -379,7 +392,8 @@ pub(crate) fn scatter(
             });
         }
     }
-    // Grouped by the model drawn, in the order each is first placed.
+    // Grouped by the model drawn (the model placed, and its seed for a variant), in the
+    // order each is first placed.
     let mut groups: Vec<InstanceGroup> = Vec::new();
     for p in &placed {
         let place = &places[p.line];
@@ -407,7 +421,10 @@ pub(crate) fn scatter(
             rotation,
             scale: p.scale as f32,
         };
-        match groups.iter_mut().find(|g| g.model == model) {
+        match groups
+            .iter_mut()
+            .find(|g| g.source == place.model && g.seed == seed)
+        {
             Some(g) => g.instances.push(instance),
             None => groups.push(InstanceGroup {
                 model,

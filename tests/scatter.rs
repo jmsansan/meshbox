@@ -185,7 +185,7 @@ fn the_same_seed_gives_the_same_instances() {
         }
     }
     let h = common::fnv(&bytes);
-    assert_eq!(h, 0xa3d5_bf30_1d67_852c, "{h:#x}");
+    assert_eq!(h, 0x31a8_9dab_b95a_05de, "{h:#x}");
     // Another seed, other instances.
     let other = doc(&FOREST.replace("seed=4", "seed=5"));
     assert_ne!(other.scatter("forest"), d.scatter("forest"));
@@ -400,4 +400,63 @@ fn scatters_count_toward_the_vertex_limit() {
         d.scatter_glb_with("forest", &tight).unwrap_err().code,
         ErrorCode::LimitExceeded
     );
+}
+
+#[test]
+fn near_counts_every_earlier_line_of_the_model() {
+    let d = doc("\
+scatter grove on=meadow seed=2
+  place oak spacing=3 density=0.2 height=0..2
+  place oak spacing=3 density=0.2 height=2..4
+  place shrub spacing=1 density=0.5 near=oak:2
+");
+    let list = all(&d, "grove");
+    let oaks: Vec<&Instance> = list
+        .iter()
+        .filter(|(m, _)| m == "oak")
+        .map(|(_, i)| i)
+        .collect();
+    let shrubs: Vec<&Instance> = list
+        .iter()
+        .filter(|(m, _)| m == "shrub")
+        .map(|(_, i)| i)
+        .collect();
+    assert!(oaks.iter().any(|o| o.translation[1] < 2.0));
+    assert!(oaks.iter().any(|o| o.translation[1] > 2.0));
+    let close = |s: &Instance, o: &Instance| {
+        let (dx, dz) = (
+            s.translation[0] - o.translation[0],
+            s.translation[2] - o.translation[2],
+        );
+        dx * dx + dz * dz <= 4.0 + 1e-3
+    };
+    for s in &shrubs {
+        assert!(
+            oaks.iter().any(|o| close(s, o)),
+            "shrub at {:?} near no oak",
+            s.translation
+        );
+    }
+    // Some shrub is near only oaks of the second line.
+    assert!(shrubs.iter().any(|s| {
+        let near: Vec<_> = oaks.iter().filter(|o| close(s, o)).collect();
+        !near.is_empty() && near.iter().all(|o| o.translation[1] >= 2.0)
+    }));
+    // Both lines draw the same model: one group.
+    let groups = d.scatter("grove").unwrap().groups();
+    assert_eq!(groups.iter().filter(|g| g.model() == "oak").count(), 1);
+}
+
+#[test]
+fn the_dart_limit_counts_every_scatter_of_the_document() {
+    // Each line alone is under the limit of 2^24 darts; together they are over.
+    let one = "place oak spacing=50 density=225 height=900..1000";
+    let text = format!(
+        "terrain big 100x100 cell=2 palette=forest key=G\n  noise cell=6 range=0..1\nscatter a on=big\n  {one}\nscatter b on=big\n  {one}\n"
+    );
+    assert_eq!(error(&text), (ErrorCode::LimitExceeded, 6, 3));
+    let alone = format!(
+        "terrain big 100x100 cell=2 palette=forest key=G\n  noise cell=6 range=0..1\nscatter a on=big\n  {one}\n"
+    );
+    assert!(doc(&alone).scatter("a").unwrap().groups().is_empty());
 }

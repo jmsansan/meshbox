@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use super::lex::{Node, Token};
 use super::{Header, Parsed, Parser, check_name, decimal, duplicate, no_children};
 use crate::document::Document;
-use crate::scatter::{self, Instancing, MAX_DARTS, MAX_INSTANCES, Place, Scatter, TooMany};
+use crate::scatter::{self, Budget, Instancing, MAX_DARTS, MAX_INSTANCES, Place, Scatter, TooMany};
 use crate::{Error, ErrorCode};
 
 /// The largest spacing, `near=` distance or height, in meters.
@@ -376,6 +376,10 @@ impl<'a> Parser<'a, '_> {
         let mut first: HashMap<&str, crate::Position> = HashMap::new();
         let defined: Vec<&str> = self.order.iter().map(|&d| self.def_name(d).text).collect();
         let defs = std::mem::take(&mut self.scatters);
+        let mut budget = Budget {
+            darts: MAX_DARTS,
+            instances: MAX_INSTANCES,
+        };
         'scatters: for def in &defs {
             if let Some(&at) = first.get(def.name.text) {
                 self.errors
@@ -444,22 +448,23 @@ impl<'a> Parser<'a, '_> {
                 }
                 let near = match p.near {
                     Some((target, r)) => {
-                        match def.places[..i]
+                        let lines: Vec<usize> = def.places[..i]
                             .iter()
-                            .position(|q| q.model.text == target.text)
-                        {
-                            Some(line) => Some((line, r)),
-                            None => {
-                                self.errors.push(target.error(
-                                    ErrorCode::UnknownName,
-                                    format!(
-                                        "`near=` names a model placed by an earlier line of the scatter, not `{}`",
-                                        target.text
-                                    ),
-                                ));
-                                continue 'scatters;
-                            }
+                            .enumerate()
+                            .filter(|(_, q)| q.model.text == target.text)
+                            .map(|(j, _)| j)
+                            .collect();
+                        if lines.is_empty() {
+                            self.errors.push(target.error(
+                                ErrorCode::UnknownName,
+                                format!(
+                                    "`near=` names a model placed by an earlier line of the scatter, not `{}`",
+                                    target.text
+                                ),
+                            ));
+                            continue 'scatters;
                         }
+                        Some((lines, r))
                     }
                     None => None,
                 };
@@ -488,18 +493,26 @@ impl<'a> Parser<'a, '_> {
                     scale: p.scale,
                 });
             }
-            match scatter::scatter(def.name.text, terrain, def.instancing, def.seed, &places) {
+            let placed = scatter::scatter(
+                def.name.text,
+                terrain,
+                def.instancing,
+                def.seed,
+                &places,
+                &mut budget,
+            );
+            match placed {
                 Ok(s) => out.push(s),
                 Err(TooMany::Darts(i)) => self.errors.push(def.places[i].keyword.error(
                     ErrorCode::LimitExceeded,
                     format!(
-                        "This line throws more darts than the limit of {MAX_DARTS}: its density times the terrain's area"
+                        "A document's scatters throw at most {MAX_DARTS} darts (density times the terrain's area, line by line); this line goes over"
                     ),
                 )),
                 Err(TooMany::Instances(i)) => self.errors.push(def.places[i].keyword.error(
                     ErrorCode::LimitExceeded,
                     format!(
-                        "Scatter `{}` places more instances than the limit of {MAX_INSTANCES}",
+                        "A document's scatters place at most {MAX_INSTANCES} instances; this line of scatter `{}` goes over",
                         def.name.text
                     ),
                 )),

@@ -666,7 +666,7 @@ Poisson disk). Its options:
 - `height=LOW..HIGH`: the surface's height under the instance, in meters.
 - `avoid=K,K,...`: no cell painted with these keys; a water key avoids the cells
   under water.
-- `near=MODEL:DIST`: within `DIST` meters of an instance of a model an earlier line
+- `near=MODEL:DIST`: within `DIST` meters of an instance of `MODEL` that any earlier line
   placed.
 - `variants=N`: for a tree, bush or rock, a seeded pick among its `N` variants
   (`NAME_sSEED`, as `Document::variants` makes them).
@@ -678,8 +678,8 @@ Every instance sits on the terrain's mesh: the plane of the cell's triangle unde
 or a terraced cell's top. The same seed gives the same instances on every platform
 and in every later 0.x version; the algorithm is pinned in `src/scatter.rs`. With
 `instancing=gpu`, the glb has a node per model drawn with `EXT_mesh_gpu_instancing`;
-with `instancing=nodes`, a node per instance for viewers without it. A line throws
-at most 2^22 darts, and a scatter places at most 65536 instances.
+with `instancing=nodes`, a node per instance for viewers without it. The `place` lines throw
+at most 2^24 darts and place at most 262144 instances, all of a document's scatters together.
 
 ### Imports
 
