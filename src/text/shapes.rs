@@ -14,8 +14,8 @@ use crate::document::Entry;
 use crate::model::use_bounds;
 use crate::palette::Palette;
 use crate::primitive::{
-    Group, Kind, MAX_SEGMENTS, MIN_RINGS, MIN_SEGMENTS, Place, Shape, ShapeModel, Use, bounds,
-    union,
+    Group, Kind, MAX_SEGMENTS, MIN_RINGS, MIN_SEGMENTS, Place, Shape, ShapeModel, ShapePivot, Use,
+    bounds, union,
 };
 use crate::transform::Transform;
 use crate::voxel::VoxelModel;
@@ -50,6 +50,8 @@ pub(crate) struct ShapeModelDef<'a> {
 pub(crate) struct PartDef<'a> {
     pub name: Option<Token<'a>>,
     pub what: What<'a>,
+    /// `pivot=x,y,z`, from the part's place, in the model's units (#38).
+    pub pivot: Option<[f32; 3]>,
 }
 
 /// What a part is.
@@ -347,23 +349,45 @@ fn part<'a>(node: &Node<'a>) -> Parsed<PartDef<'a>> {
                     "Expected a primitive or `use=MODEL` after the part's name".to_owned(),
                 ));
             }
+            let (what, pivot) = body(node, &tokens[2..])?;
             Ok(PartDef {
                 name: Some(name),
-                what: body(node, &tokens[2..])?,
+                what,
+                pivot: pivot.map(|(p, _)| p),
             })
         }
-        _ => Ok(PartDef {
-            name: None,
-            what: body(node, tokens)?,
-        }),
+        _ => {
+            let (what, pivot) = body(node, tokens)?;
+            if let Some((_, t)) = pivot {
+                return Err(t.error(
+                    ErrorCode::Syntax,
+                    "Only a named part has a pivot: write `part NAME ... pivot=x,y,z`",
+                ));
+            }
+            Ok(PartDef {
+                name: None,
+                what,
+                pivot: None,
+            })
+        }
     }
 }
 
+/// A pivot and the option that gives it.
+type Pivot<'a> = Option<([f32; 3], Token<'a>)>;
+
 /// A part's words after its name: a primitive's kind and options, or options with
-/// `use=`.
-fn body<'a>(node: &Node<'a>, tokens: &[Token<'a>]) -> Parsed<What<'a>> {
+/// `use=`; and its `pivot=`.
+fn body<'a>(node: &Node<'a>, tokens: &[Token<'a>]) -> Parsed<(What<'a>, Pivot<'a>)> {
+    let pivot_of = |options: &mut Options<'a>| -> Parsed<Pivot<'a>> {
+        match options.take("pivot") {
+            Some(t) => Ok(Some((place(t)?, t))),
+            None => Ok(None),
+        }
+    };
     if tokens[0].text.contains('=') {
         let mut options = Options::new(tokens)?;
+        let pivot = pivot_of(&mut options)?;
         let model = options.required("use", node, "the model the part uses")?;
         check_name(model)?;
         let at = options
@@ -376,26 +400,33 @@ fn body<'a>(node: &Node<'a>, tokens: &[Token<'a>]) -> Parsed<What<'a>> {
             return Err(k.error(
                 ErrorCode::Syntax,
                 format!(
-                    "Unknown option `{}` for a part that uses a model; expected `use=`, `at=`, `rotate=` or `scale=`",
+                    "Unknown option `{}` for a part that uses a model; expected `use=`, `at=`, `rotate=`, `scale=` or `pivot=`",
                     k.text
                 ),
             ));
         }
-        return Ok(What::Use {
-            model,
-            at,
-            rotate,
-            scale,
-        });
+        return Ok((
+            What::Use {
+                model,
+                at,
+                rotate,
+                scale,
+            },
+            pivot,
+        ));
     }
     let mut options = Options::new(&tokens[1..])?;
+    let pivot = pivot_of(&mut options)?;
     let (rotate, scale) = turned(&mut options)?;
     let shape = shape(node, tokens[0], options)?;
-    Ok(What::Shape {
-        shape: Box::new(shape),
-        rotate,
-        scale,
-    })
+    Ok((
+        What::Shape {
+            shape: Box::new(shape),
+            rotate,
+            scale,
+        },
+        pivot,
+    ))
 }
 
 /// `mirror x|y|z part=A as=B`.
@@ -437,6 +468,7 @@ fn mirror<'a>(node: &Node<'a>) -> Parsed<PartDef<'a>> {
             axis: axis_index,
             of,
         },
+        pivot: None,
     })
 }
 
@@ -1152,6 +1184,9 @@ impl<'a> Parser<'a, '_> {
         let mut slot_of: HashMap<&str, Slot> = HashMap::new();
         let mut edge = 0;
         let (mut shape_lines, mut use_lines) = (Vec::new(), Vec::new());
+        // Each shape's pivot and part name, if it has one, beside `shapes`.
+        let mut shape_pivots: Vec<Option<(String, [f32; 3])>> = Vec::new();
+        let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
         for (line, part) in def.parts.iter().enumerate() {
             let slot = match &part.what {
                 What::Shape {
@@ -1177,6 +1212,11 @@ impl<'a> Parser<'a, '_> {
                             .then(|| shape.crease.map_or(def.crease, |(c, _)| c)),
                     });
                     shape_lines.push(line);
+                    shape_pivots.push(
+                        part.pivot
+                            .zip(part.name)
+                            .map(|(p, n)| (n.text.to_owned(), add(shape.at, p))),
+                    );
                     Slot::Shape(shapes.len() - 1)
                 }
                 What::Use {
@@ -1192,6 +1232,7 @@ impl<'a> Parser<'a, '_> {
                         model: entry,
                         at: *at,
                         transform: Transform::new(*rotate, *scale),
+                        pivot: part.pivot.map(|p| add(*at, p)),
                     });
                     use_lines.push(line);
                     Slot::Use(uses.len() - 1)
@@ -1256,11 +1297,20 @@ impl<'a> Parser<'a, '_> {
                     });
                     shapes.push(copy);
                     shape_lines.push(line);
+                    // A mirrored copy pivots about the mirrored point, under its own name.
+                    let pivot = shape_pivots[s].as_ref().map(|(n, p)| {
+                        (
+                            part.name.map_or(n.clone(), |t| t.text.to_owned()),
+                            reflect(*p, *axis),
+                        )
+                    });
+                    shape_pivots.push(pivot);
                     Slot::Shape(shapes.len() - 1)
                 }
                 Slot::Use(u) => {
                     let mut copy = uses[u].clone();
                     copy.at = reflect(copy.at, *axis);
+                    copy.pivot = copy.pivot.map(|p| reflect(p, *axis));
                     copy.transform = copy.transform.mirrored(*axis);
                     if let Some(name) = part.name {
                         copy.name = name.text.to_owned();
@@ -1276,6 +1326,12 @@ impl<'a> Parser<'a, '_> {
         }
         // Mirrored copies take the place of their line, so that translucent parts keep
         // the order they are written in.
+        let shape_pivots = in_order(shape_pivots, &shape_lines);
+        let pivots = shape_pivots
+            .into_iter()
+            .enumerate()
+            .filter_map(|(shape, p)| p.map(|(name, point)| ShapePivot { shape, name, point }))
+            .collect();
         let shapes = in_order(shapes, &shape_lines);
         let uses = in_order(uses, &use_lines);
         let bounds = around(&shapes, &uses);
@@ -1286,6 +1342,7 @@ impl<'a> Parser<'a, '_> {
             unit: def.unit,
             shapes,
             uses,
+            pivots,
             keys,
             bounds,
         }
@@ -1433,13 +1490,23 @@ impl<'a> Parser<'a, '_> {
             }
             None => None,
         };
-        let what = body(node, &shape_tokens)?;
+        let (what, pivot) = body(node, &shape_tokens)?;
+        if let Some((_, t)) = pivot {
+            return Err(t.error(
+                ErrorCode::Syntax,
+                "A rock model has no parts to pivot; use the rock in a model's named part",
+            ));
+        }
         self.shape_models.push(ShapeModelDef {
             name,
             palette,
             origin,
             unit,
-            parts: vec![PartDef { name: None, what }],
+            parts: vec![PartDef {
+                name: None,
+                what,
+                pivot: None,
+            }],
             smooth: false,
             crease: CREASE,
             rock: true,

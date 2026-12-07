@@ -9,7 +9,11 @@ const TOP: u32 = 8 + 7 + 4;
 fn preview(text: &str, scale: u32) -> Image {
     Document::parse(text)
         .unwrap()
-        .preview(&PreviewOptions { scale, grid: false })
+        .preview(&PreviewOptions {
+            scale,
+            grid: false,
+            pivots: false,
+        })
         .unwrap()
 }
 
@@ -94,12 +98,14 @@ fn the_grid_marks_voxel_boundaries() {
         .preview(&PreviewOptions {
             scale: 4,
             grid: true,
+            pivots: false,
         })
         .unwrap();
     let without = doc
         .preview(&PreviewOptions {
             scale: 4,
             grid: false,
+            pivots: false,
         })
         .unwrap();
     let left = 40;
@@ -116,7 +122,11 @@ fn scale_is_checked() {
     let doc = Document::parse("palette p\n  w #ffffff\n").unwrap();
     for scale in [0, 33] {
         let err = doc
-            .preview(&PreviewOptions { scale, grid: true })
+            .preview(&PreviewOptions {
+                scale,
+                grid: true,
+                pivots: false,
+            })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
     }
@@ -213,6 +223,7 @@ fn the_grid_darkens_each_boundary_once() {
         .preview(&PreviewOptions {
             scale: 1,
             grid: true,
+            pivots: false,
         })
         .unwrap();
     // At scale 1 every pixel of the 2 × 2 top view is on a boundary: all alike.
@@ -286,6 +297,7 @@ fn translucent_layers_are_limited() {
             &PreviewOptions {
                 scale: 1,
                 grid: false,
+                pivots: false,
             },
             &limits,
         )
@@ -295,7 +307,8 @@ fn translucent_layers_are_limited() {
     assert!(
         doc.preview(&PreviewOptions {
             scale: 1,
-            grid: false
+            grid: false,
+            pivots: false
         })
         .is_ok()
     );

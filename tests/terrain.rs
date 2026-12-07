@@ -197,7 +197,13 @@ fn translucent_cells_come_after_opaque_ones() {
 fn the_top_view_shows_the_paint_cell_by_cell() {
     let d = doc("terrain t 3x2 palette=p\n  paint\n    grb\n    bgr\n");
     let scale = 8;
-    let image = d.preview(&PreviewOptions { scale, grid: false }).unwrap();
+    let image = d
+        .preview(&PreviewOptions {
+            scale,
+            grid: false,
+            pivots: false,
+        })
+        .unwrap();
     // The label, then the views: the front is 3 cells wide, the right 2, both flat.
     let top = 8 + 7 + 4;
     let left = 8 + 3 * scale + 8 + 2 * scale + 8;

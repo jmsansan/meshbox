@@ -194,7 +194,7 @@ model house palette=p unit=1 origin=0,0,0
     let root = nodes.at(0);
     assert_eq!(root.get("mesh").usize(), 0);
     assert_eq!(root.get("children").len(), 2);
-    for (i, name) in [(1, "front"), (2, "back")] {
+    for (i, name) in [(1, "house/front"), (2, "house/back")] {
         let node = nodes.at(i);
         assert_eq!(node.get("name").str(), name);
         assert_eq!(node.get("mesh").usize(), 1);
@@ -386,5 +386,5 @@ model m palette=p unit=1 origin=0,0,0
     let names: Vec<String> = (1..4)
         .map(|i| json.get("nodes").at(i).get("name").str().to_owned())
         .collect();
-    assert_eq!(names, ["a", "b", "c"]);
+    assert_eq!(names, ["m/a", "m/b", "m/c"]);
 }

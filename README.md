@@ -277,6 +277,39 @@ voxels or of primitives. `part NAME` names a part; unnamed parts are fine.
 - A model that uses itself, directly or not, is a `Cycle` error; nesting is bounded
   by `max_nesting`, and one glb has at most 65536 nodes.
 
+#### Pivots and node names
+
+```meshbox
+palette wood
+  w #94643a
+  k #3b2417
+
+model chest_lid palette=wood unit=0.0625 origin=0,0,0
+  box size=10x10x2 at=-5,0,-5 key=w
+
+model chest palette=wood unit=0.0625 origin=0,0,0
+  part base  box size=10x10x6 at=-5,0,-5 key=k
+  part lid   use=chest_lid at=0,6,0 pivot=0,0,-5   ; the hinge at the lid's back edge
+  part latch box size=2x1x2 at=-1,4,5 key=w pivot=1,2,0
+```
+
+`pivot=x,y,z` on a named part is the point it turns and scales about when animated,
+as an offset from the part's place (a primitive's `at=`, or a used model's), in the
+model's units. A part with a pivot keeps its own node in the glb even when it uses no
+model: a primitive is then written as a mesh of its own around the pivot, and its node
+is a `translation` to the pivot alone, so that a glTF animation can turn it there. A
+pivoted part that uses a model has two nodes: `MODEL/PART` at the pivot, without a
+mesh, and under it `MODEL/PART:rest`, which places the used model as the part says.
+A mirrored copy pivots about the mirrored point. Pivots change no merged mesh.
+
+Nodes are named by path, stable for a game to find a part by: the model's name for
+the root, then `MODEL/PART/SUBPART`, each part's name (or the used model's, for an
+unnamed part) under its parent part's path. `Export::nodes` and `meshbox.json` list
+each node with its parent, local matrix and pivot, in the glb's order; the pivoted
+shape parts of a model come before its parts that use models. `meshbox render
+--pivots` (or `PreviewOptions::pivots`) marks every pivot with a small cross in the
+preview.
+
 ### Derived models
 
 ```meshbox
@@ -806,7 +839,7 @@ glb files from text compiled into the program and builds for
 
 ```text
 meshbox check <file> [--json]
-meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>] [--json]
+meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>] [--pivots] [--json]
 ```
 
 - `check` prints each diagnostic as `file:line:column: error[code]: message` on
@@ -830,7 +863,8 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>
   the 3/4 view is drawn a quarter larger.
   `--variants N` (1 to 256, with `--model`) renders the generated model grown from
   `N` seeds instead: a glb for each, `NAME_sSEED`, and a preview of their 3/4 views
-  in a grid as near square as `N` makes, three by three for 9.
+  in a grid as near square as `N` makes, three by three for 9. `--pivots` marks
+  each part's pivot with a cross in the preview.
 - `<file>` may be `-` for standard input, whose imports are read relative to the
   current directory; a file's imports are read relative to the file.
 - Exit statuses: 0 success; 1 the file has errors, or what is asked of it cannot be

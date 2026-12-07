@@ -873,6 +873,7 @@ fn render_variants_writes_a_grid_of_seeds() {
             &meshbox::PreviewOptions {
                 scale: 2,
                 grid: true,
+                pivots: false,
             },
             &meshbox::Limits::default(),
         )
@@ -913,4 +914,60 @@ fn render_variants_writes_a_grid_of_seeds() {
         "2",
     ]);
     assert_eq!(status(&output), 1);
+}
+
+#[test]
+fn render_marks_pivots_and_lists_them() {
+    let d = dir("pivots");
+    let file = d.join("chest.meshbox");
+    std::fs::write(
+        &file,
+        "palette p\n  w #6b4423\nmodel lid palette=p unit=1 origin=0,0,0\n  box size=4x4x1 key=w\nmodel chest palette=p unit=1 origin=0,0,0\n  box size=4x4x3 at=-2,0,-2 key=w\n  part lid use=lid at=0,3,0 pivot=0,0,-2\n",
+    )
+    .unwrap();
+    let render = |out: &str, extra: &[&str]| {
+        let out = d.join(out);
+        let mut args = vec![
+            "render",
+            file.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let output = meshbox(&args);
+        assert_eq!(
+            status(&output),
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    };
+    let plain = render("plain", &[]);
+    let marked = render("marked", &["--pivots"]);
+    let preview = |dir: &PathBuf| std::fs::read(dir.join("preview.png")).unwrap();
+    assert_ne!(preview(&plain), preview(&marked));
+    let meta = json::parse(&std::fs::read_to_string(plain.join("meshbox.json")).unwrap());
+    let models = meta.get("models");
+    let chest = (0..models.len())
+        .map(|i| models.at(i))
+        .find(|m| m.get("name").str() == "chest")
+        .unwrap();
+    let nodes = chest.get("nodes");
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.at(0).get("parent").is_null());
+    assert_eq!(nodes.at(1).get("name").str(), "chest/lid");
+    assert_eq!(nodes.at(1).get("parent").usize(), 0);
+    let pivot: Vec<f64> = (0..3)
+        .map(|i| nodes.at(1).get("pivot").at(i).num())
+        .collect();
+    assert_eq!(pivot, [0.0, 3.0, -2.0]);
+    assert_eq!(nodes.at(2).get("name").str(), "chest/lid:rest");
+    assert_eq!(nodes.at(2).get("parent").usize(), 1);
+    assert!(nodes.at(2).get("pivot").is_null());
+    // `--pivots` is for `render` only.
+    assert_eq!(
+        status(&meshbox(&["check", file.to_str().unwrap(), "--pivots"])),
+        2
+    );
 }

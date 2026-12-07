@@ -73,6 +73,11 @@ pub(crate) struct Built {
     whole: HashMap<Entry, Mesh>,
     /// The meshes of the chunks of each `chunk=` terrain, with their chunks.
     chunks: HashMap<Entry, Vec<terrain::Chunk>>,
+    /// The own mesh of each model with pivoted shape parts, without them (#38).
+    rest: HashMap<Entry, Mesh>,
+    /// The mesh of each pivoted shape part, by model and index in its pivots, around
+    /// its pivot.
+    pieces: HashMap<(Entry, usize), Mesh>,
 }
 
 impl Built {
@@ -81,8 +86,14 @@ impl Built {
         self.whole.get(&e).unwrap_or_else(|| &self.own[&e])
     }
 
-    pub(crate) fn own(&self, e: Entry) -> &Mesh {
-        &self.own[&e]
+    /// What the glb node of `e` draws: its own mesh, its pivoted parts aside.
+    pub(crate) fn node_mesh(&self, e: Entry) -> &Mesh {
+        self.rest.get(&e).unwrap_or_else(|| &self.own[&e])
+    }
+
+    /// The mesh of the pivoted shape part `i` of `e`, around its pivot.
+    pub(crate) fn piece(&self, e: Entry, i: usize) -> &Mesh {
+        &self.pieces[&(e, i)]
     }
 
     /// The chunks of `e`, a `chunk=` terrain, if they were built.
@@ -125,6 +136,31 @@ pub(crate) fn build(
             }
         }
         if let Source::Shapes(m) = doc.source(e) {
+            if !m.pivots.is_empty() {
+                let pivoted: Vec<usize> = m.pivots.iter().map(|p| p.shape).collect();
+                let rest = ShapeModel {
+                    shapes: (0..m.shapes.len())
+                        .filter(|i| !pivoted.contains(i))
+                        .map(|i| m.shapes[i].clone())
+                        .collect(),
+                    uses: Vec::new(),
+                    pivots: Vec::new(),
+                    ..m.clone()
+                };
+                let mesh = primitive::mesh(&rest, &doc.palettes, texture, limits, vertices)?;
+                built.rest.insert(e, mesh);
+                for (i, p) in m.pivots.iter().enumerate() {
+                    let piece = ShapeModel {
+                        shapes: vec![m.shapes[p.shape].clone()],
+                        uses: Vec::new(),
+                        pivots: Vec::new(),
+                        origin: p.point,
+                        ..m.clone()
+                    };
+                    let mesh = primitive::mesh(&piece, &doc.palettes, texture, limits, vertices)?;
+                    built.pieces.insert((e, i), mesh);
+                }
+            }
             if whole && !m.uses.is_empty() {
                 let whole = merge(m, &own, &built, limits, vertices)?;
                 built.whole.insert(e, whole);
@@ -254,27 +290,56 @@ fn merge(
     Ok(mesh)
 }
 
-/// A glb's nodes for one model: the models whose own meshes it writes, and its tree,
-/// the model's node first.
+/// A glb's nodes for one model: the meshes it writes, and its tree, the model's node
+/// first.
 #[derive(Clone, Debug)]
 pub(crate) struct Tree {
-    pub parts: Vec<(String, Entry)>,
+    pub parts: Vec<(String, Entry, MeshPart)>,
     pub nodes: Vec<TreeNode>,
 }
 
-/// A node of a [`Tree`]: its name, the index of its model among the tree's parts, its
-/// matrix, and its children's indices.
+/// Which mesh of a model a part of a [`Tree`] writes.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum MeshPart {
+    /// The model's own mesh, its pivoted shape parts aside.
+    Own,
+    /// Its pivoted shape part of that index, around its pivot.
+    Pivoted(usize),
+    /// Nothing: the node of a pivot for a part that uses a model.
+    Empty,
+}
+
+/// A node of a [`Tree`]: its name, the index of its mesh among the tree's parts, where
+/// it sits in its parent (a matrix, or for a pivot only a translation, so that it can
+/// be animated), its parent's and children's indices, and its pivot in the units of
+/// the model whose part it is.
 #[derive(Clone, Debug)]
 pub(crate) struct TreeNode {
     pub name: String,
     pub part: usize,
     pub matrix: Option<[f32; 16]>,
+    pub translation: Option<[f32; 3]>,
+    pub parent: Option<usize>,
     pub children: Vec<usize>,
+    pub pivot: Option<[f32; 3]>,
+}
+
+impl TreeNode {
+    /// Its place in its parent as a column-major matrix, the identity for the root.
+    pub(crate) fn local(&self) -> [f32; 16] {
+        let mut m = self.matrix.unwrap_or([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        if let Some(t) = self.translation {
+            m[12..15].copy_from_slice(&t);
+        }
+        m
+    }
 }
 
 /// What the glb trees of some models need of a document: each model they reach, with
-/// its name, origin, unit and uses. Kept by an [`Export`](crate::Export) so that it
-/// makes each tree only when it writes its glb.
+/// its name, origin, unit, uses and pivoted shape parts. Kept by an
+/// [`Export`](crate::Export) so that it makes each tree only when it writes its glb.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Graph {
     models: HashMap<Entry, GraphModel>,
@@ -288,19 +353,34 @@ struct GraphModel {
     origin: [f32; 3],
     unit: f32,
     uses: Vec<Use>,
+    /// Its pivoted shape parts: name and pivot.
+    pivots: Vec<(String, [f32; 3])>,
+}
+
+impl GraphModel {
+    /// Whether its glb has a node for each part: when it uses models or has pivots.
+    fn has_parts(&self) -> bool {
+        !self.uses.is_empty() || !self.pivots.is_empty()
+    }
 }
 
 impl Graph {
-    /// The graph of `roots` and the models they use. Fails when a root that uses
-    /// models would make more than [`MAX_NODES`] nodes.
+    /// The graph of `roots` and the models they use. Fails when a root with parts would
+    /// make more than [`MAX_NODES`] nodes.
     pub(crate) fn new(doc: &Document, roots: &[Entry]) -> Result<Graph> {
         let mut models = HashMap::new();
-        // The nodes under each model, counted before any is made.
+        // The nodes under each model, counted before any is made: a pivoted use
+        // makes two, its pivot and the used model.
         let mut count: HashMap<Entry, usize> = HashMap::new();
         for e in postorder(doc, roots) {
-            let n = uses(doc, e)
-                .iter()
-                .fold(1usize, |sum, u| sum.saturating_add(count[&u.model]));
+            let pivots: Vec<(String, [f32; 3])> = match doc.source(e) {
+                Source::Shapes(m) => m.pivots.iter().map(|p| (p.name.clone(), p.point)).collect(),
+                _ => Vec::new(),
+            };
+            let n = uses(doc, e).iter().fold(1 + pivots.len(), |sum, u| {
+                sum.saturating_add(count[&u.model])
+                    .saturating_add(usize::from(u.pivot.is_some()))
+            });
             count.insert(e, n);
             let (origin, unit) = placement(doc, e);
             models.insert(
@@ -310,6 +390,7 @@ impl Graph {
                     origin,
                     unit,
                     uses: uses(doc, e).to_vec(),
+                    pivots,
                 },
             );
         }
@@ -327,10 +408,15 @@ impl Graph {
         Ok(Graph { models, count })
     }
 
-    /// The nodes of `root`'s glb tree: 0 for a model that uses no other.
+    /// The name of the model `e`.
+    pub(crate) fn name(&self, e: Entry) -> &str {
+        &self.models[&e].name
+    }
+
+    /// The nodes of `root`'s glb tree: 0 for a model without parts.
     pub(crate) fn node_count(&self, root: Entry) -> usize {
         match self.models.get(&root) {
-            Some(m) if !m.uses.is_empty() => self.count.get(&root).copied().unwrap_or(0),
+            Some(m) if m.has_parts() => self.count.get(&root).copied().unwrap_or(0),
             _ => 0,
         }
     }
@@ -358,42 +444,113 @@ impl Graph {
     }
 }
 
-/// The glb tree of `root`, or `None` when it uses no model. `graph` holds `root`,
+/// The glb tree of `root`, or `None` when it has no parts. `graph` holds `root`,
 /// whose nodes it has counted.
+///
+/// Nodes are named by path, `MODEL/PART/SUBPART`: the root is the model's name, and
+/// each part's node its parent part's path, a slash and the part's name. Under a node,
+/// the pivoted shape parts come first, then the parts that use models, in the order
+/// written. A pivoted part that uses a model has two nodes: `PATH`, at the pivot and
+/// without a mesh, and under it `PATH:rest`, which places the used model around the
+/// pivot and has the used model's parts as `PATH/SUBPART`.
 pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
-    if graph.models[&root].uses.is_empty() {
+    if !graph.models[&root].has_parts() {
         return None;
     }
     let mut order = graph.postorder(root);
     // The model's mesh first, then those of the models it uses.
     order.rotate_right(1);
-    let part_of: HashMap<Entry, usize> = order.iter().enumerate().map(|(i, &e)| (e, i)).collect();
-    let parts = order
+    let mut parts: Vec<(String, Entry, MeshPart)> = order
         .iter()
-        .map(|&e| (graph.models[&e].name.clone(), e))
+        .map(|&e| (graph.models[&e].name.clone(), e, MeshPart::Own))
         .collect();
+    let mut part_of: HashMap<(Entry, MeshPart), usize> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, e, p))| ((e, p), i))
+        .collect();
+    let mut part = |e: Entry, p: MeshPart, name: &str| -> usize {
+        *part_of.entry((e, p)).or_insert_with(|| {
+            parts.push((name.to_owned(), e, p));
+            parts.len() - 1
+        })
+    };
+    let name = graph.models[&root].name.clone();
     let mut nodes = vec![TreeNode {
-        name: graph.models[&root].name.clone(),
-        part: part_of[&root],
+        name: name.clone(),
+        part: part(root, MeshPart::Own, &name),
         matrix: None,
+        translation: None,
+        parent: None,
         children: Vec::new(),
+        pivot: None,
     }];
-    let mut stack = vec![(0usize, root)];
-    while let Some((n, e)) = stack.pop() {
+    let mut stack = vec![(0usize, root, name)];
+    while let Some((n, e, path)) = stack.pop() {
         let model = &graph.models[&e];
-        for u in &model.uses {
+        let meters = |p: [f32; 3]| [0, 1, 2].map(|i| (p[i] - model.origin[i]) * model.unit);
+        let add = |nodes: &mut Vec<TreeNode>, node: TreeNode| {
             let index = nodes.len();
-            nodes.push(TreeNode {
-                name: u.name.clone(),
-                part: part_of[&u.model],
-                matrix: Some(
-                    u.transform
-                        .gltf_matrix([0, 1, 2].map(|i| (u.at[i] - model.origin[i]) * model.unit)),
-                ),
+            let parent = node.parent.unwrap_or(n);
+            nodes.push(node);
+            nodes[parent].children.push(index);
+            index
+        };
+        for (i, (pname, point)) in model.pivots.iter().enumerate() {
+            let name = format!("{path}/{pname}");
+            let node = TreeNode {
+                part: part(e, MeshPart::Pivoted(i), &name),
+                name,
+                matrix: None,
+                translation: Some(meters(*point)),
+                parent: Some(n),
                 children: Vec::new(),
-            });
-            nodes[n].children.push(index);
-            stack.push((index, u.model));
+                pivot: Some(*point),
+            };
+            add(&mut nodes, node);
+        }
+        for u in &model.uses {
+            let name = format!("{path}/{}", u.name);
+            let used = &graph.models[&u.model].name;
+            match u.pivot {
+                None => {
+                    let node = TreeNode {
+                        name: name.clone(),
+                        part: part(u.model, MeshPart::Own, used),
+                        matrix: Some(u.transform.gltf_matrix(meters(u.at))),
+                        translation: None,
+                        parent: Some(n),
+                        children: Vec::new(),
+                        pivot: None,
+                    };
+                    let index = add(&mut nodes, node);
+                    stack.push((index, u.model, name));
+                }
+                Some(point) => {
+                    let pivot = TreeNode {
+                        name: name.clone(),
+                        part: part(u.model, MeshPart::Empty, &name),
+                        matrix: None,
+                        translation: Some(meters(point)),
+                        parent: Some(n),
+                        children: Vec::new(),
+                        pivot: Some(point),
+                    };
+                    let p = add(&mut nodes, pivot);
+                    let from = [0, 1, 2].map(|i| (u.at[i] - point[i]) * model.unit);
+                    let rest = TreeNode {
+                        name: format!("{name}:rest"),
+                        part: part(u.model, MeshPart::Own, used),
+                        matrix: Some(u.transform.gltf_matrix(from)),
+                        translation: None,
+                        parent: Some(p),
+                        children: Vec::new(),
+                        pivot: None,
+                    };
+                    let index = add(&mut nodes, rest);
+                    stack.push((index, u.model, name));
+                }
+            }
         }
     }
     Some(Tree { parts, nodes })
@@ -553,4 +710,42 @@ pub(crate) fn placement(doc: &Document, e: Entry) -> ([f32; 3], f32) {
         Source::Shapes(s) => (s.origin, s.unit),
         Source::Terrain(t) => (t.origin(), t.cell),
     }
+}
+
+/// A map from a model's units to the root's, in [`pivots`].
+type ToRoot<'a> = std::rc::Rc<dyn Fn([f32; 3]) -> [f32; 3] + 'a>;
+
+/// The pivots of `root`'s parts and of the parts of the models it uses, however deeply,
+/// in `root`'s units: at most [`MAX_NODES`] of them, from at most [`MAX_NODES`] models
+/// visited.
+pub(crate) fn pivots(doc: &Document, root: Entry) -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(Entry, ToRoot)> = vec![(root, std::rc::Rc::new(|p| p))];
+    let mut visited = 0;
+    while let Some((e, to_root)) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES || out.len() >= MAX_NODES {
+            break;
+        }
+        let Source::Shapes(m) = doc.source(e) else {
+            continue;
+        };
+        out.extend(m.pivots.iter().map(|p| to_root(p.point)));
+        out.extend(m.uses.iter().filter_map(|u| u.pivot).map(|p| to_root(p)));
+        for u in m.uses.iter().rev() {
+            let (origin, unit) = placement(doc, u.model);
+            let k = unit / m.unit;
+            let (at, transform, parent) = (u.at, u.transform, to_root.clone());
+            stack.push((
+                u.model,
+                std::rc::Rc::new(move |q| {
+                    let local = [0, 1, 2].map(|i| (q[i] - origin[i]) * k);
+                    let v = transform.apply(local);
+                    parent([at[0] + v[0], at[1] + v[1], at[2] + v[2]])
+                }),
+            ));
+        }
+    }
+    out.truncate(MAX_NODES);
+    out
 }

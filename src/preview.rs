@@ -24,6 +24,8 @@ pub struct PreviewOptions {
     /// Thin lines at voxel boundaries on the top view, so that coordinates can be
     /// counted (default on).
     pub grid: bool,
+    /// A small cross at each part's pivot (#38), in every view (default off).
+    pub pivots: bool,
 }
 
 impl Default for PreviewOptions {
@@ -31,6 +33,7 @@ impl Default for PreviewOptions {
         Self {
             scale: 8,
             grid: true,
+            pivots: false,
         }
     }
 }
@@ -370,7 +373,38 @@ fn view(
     if frame.view == View::Top && options.grid {
         grid(&mut image, row.min, row.max, options.scale);
     }
+    if options.pivots {
+        for p in model::pivots(doc, row.entry) {
+            let [x, y, _] = frame.vertex(p);
+            cross(&mut image, x.div_euclid(SUBPIXEL), y.div_euclid(SUBPIXEL));
+        }
+    }
     Ok(image)
+}
+
+/// The color of a pivot's cross, and of its outline.
+const PIVOT: Color = Color::rgb(0xff, 0x3d, 0xf0);
+const PIVOT_EDGE: Color = Color::rgb(0x10, 0x10, 0x14);
+
+/// A cross 7 pixels wide at `(x, y)`, outlined, clipped to the image.
+fn cross(image: &mut Image, x: i64, y: i64) {
+    let (w, h) = (i64::from(image.width()), i64::from(image.height()));
+    let mut put = |dx: i64, dy: i64, color: Color| {
+        let (px, py) = (x + dx, y + dy);
+        if (0..w).contains(&px) && (0..h).contains(&py) {
+            image.set_pixel(px as u32, py as u32, color);
+        }
+    };
+    for d in -4..=4i64 {
+        for o in [-1, 1] {
+            put(d, o, PIVOT_EDGE);
+            put(o, d, PIVOT_EDGE);
+        }
+    }
+    for d in -3..=3i64 {
+        put(d, 0, PIVOT);
+        put(0, d, PIVOT);
+    }
 }
 
 pub(crate) fn check_scale(options: &PreviewOptions) -> Result<()> {
