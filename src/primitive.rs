@@ -174,6 +174,21 @@ pub(crate) struct Use {
     pub model: Entry,
     pub at: [f32; 3],
     pub transform: Transform,
+    /// The point it turns about when animated, in units of the model that uses it
+    /// (#38): it then has a node of its own at that point.
+    pub pivot: Option<[f32; 3]>,
+}
+
+/// A shape part with a pivot (#38): its own glb node at that point, drawing that
+/// shape's mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShapePivot {
+    /// Its index in [`ShapeModel::shapes`].
+    pub shape: usize,
+    /// The part's name.
+    pub name: String,
+    /// The pivot, in the model's units.
+    pub point: [f32; 3],
 }
 
 /// A model made of primitives.
@@ -186,6 +201,8 @@ pub struct ShapeModel {
     pub(crate) shapes: Vec<Shape>,
     /// The parts that use other models, in the order written.
     pub(crate) uses: Vec<Use>,
+    /// The shape parts with pivots, in the order of their shapes.
+    pub(crate) pivots: Vec<ShapePivot>,
     /// The palette keys the shapes use, in palette order.
     pub(crate) keys: Vec<char>,
     /// The box around the shapes and the used models, in units.

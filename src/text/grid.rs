@@ -371,6 +371,7 @@ pub(super) fn make(
                 unit: 1.0 / 16.0,
                 shapes,
                 uses: Vec::new(),
+                pivots: Vec::new(),
                 keys,
                 bounds,
             }))

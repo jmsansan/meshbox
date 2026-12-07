@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Pivots and the node hierarchy (#38): `pivot=x,y,z` on a named part, an offset
+  from its place in the model's units, is the point it turns about. A pivoted part
+  keeps a glb node of its own, written as a translation to the pivot so that an
+  animation can turn it: a primitive's mesh is then written apart, around the pivot,
+  and a used model gets a second node, `MODEL/PART:rest`, under the pivot's. Merged
+  meshes are unchanged. `meshbox render --pivots` and `PreviewOptions::pivots` mark
+  pivots with a cross.
+- Breaking: glb nodes are named by path, `MODEL/PART/SUBPART`, not by the part's
+  name alone. `GlbNode` gains `parent` and `pivot`, and `meshbox.json`'s nodes list
+  `parent` and `pivot`. `PreviewOptions` gains `pivots` (a struct literal needs it, or
+  `..PreviewOptions::default()`). `meshbox.json`'s `version` is 2.
+- Notes for animating parts: a part without `pivot=` keeps a `matrix`, which glTF
+  does not animate; a pivot turns along its parent model's axes.
+
 ## 0.4.0 (2026-12-07)
 
 Seeded generators and scattering.

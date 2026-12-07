@@ -1,11 +1,11 @@
 use crate::generate::Generated;
 use crate::mesh::Mesh;
-use crate::model::{self, Built};
+use crate::model::{self, Built, MeshPart};
 use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
 use crate::primitive::{self as primitive, Kind};
-use crate::scatter::{InstanceGroup, Instancing, Scatter};
+use crate::scatter::{Instance, InstanceGroup, Instancing, Scatter};
 use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
@@ -691,19 +691,30 @@ pub fn check_with_loader(
 /// A node of a composed model's glb (#22), as [`Export::nodes`] lists them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlbNode {
-    /// The part's name; for the first node, the model's.
+    /// Its path (#38): the model's name for the first node, then
+    /// `MODEL/PART/SUBPART`, each part's name under its parent's path. A pivoted part
+    /// that uses a model also has a node `MODEL/PART:rest` under its pivot node.
     pub name: String,
     /// The model the node stands for. The node draws that model's own mesh, without
-    /// the models it uses, which are child nodes; when that mesh has no triangles,
-    /// as for a model of uses only, the node has no mesh in the glb. For a
-    /// `chunk=` terrain, the terrain: its own node has no mesh, and each chunk is a
-    /// child node `NAME_cX_cZ` that draws that chunk.
+    /// the models it uses and its pivoted shape parts, which are child nodes; when
+    /// that mesh has no triangles, as for a model of uses only, the node has no mesh
+    /// in the glb. A pivoted shape part's node draws that part alone and stands for
+    /// the model whose part it is; a pivoted use's pivot node draws nothing and stands
+    /// for the used model. For a `chunk=` terrain, the terrain: its own node has no
+    /// mesh, and each chunk is a child node `NAME_cX_cZ` that draws that chunk.
     pub model: String,
     /// Where the node sits in its parent, a column-major 4×4 matrix in meters;
-    /// `None` for the first node.
+    /// `None` for the first node. A pivot node's is a translation to its pivot: the
+    /// glb writes it as `translation`, so that an animation can turn the node about
+    /// its pivot.
     pub matrix: Option<[f32; 16]>,
+    /// Its parent's index in the list; `None` for the first node.
+    pub parent: Option<usize>,
     /// The indices of its children in the list.
     pub children: Vec<usize>,
+    /// For a part with `pivot=`, the pivot in the units of the model whose part it
+    /// is: the part's place plus the offset written.
+    pub pivot: Option<[f32; 3]>,
 }
 
 /// A document's models meshed and its palette texture encoded, ready to write.
@@ -756,7 +767,8 @@ impl Export {
     }
 
     /// How many nodes [`Export::nodes`] lists for the model named `name`, counted
-    /// without listing them: 0 for a model that uses no other, or a name not exported;
+    /// without listing them: 0 for a model that neither uses another nor has pivoted
+    /// parts, or a name not exported;
     /// one more than its chunks for a `chunk=` terrain.
     pub fn node_count(&self, name: &str) -> usize {
         self.models
@@ -786,10 +798,11 @@ impl Export {
     }
 
     /// The nodes of the glb of the model named `name`, its own node first, each with
-    /// the indices of its children in the list: one node for each part that uses a
-    /// model, however deeply nested. A `chunk=` terrain lists its own node, without a mesh, and a
-    /// child node for each chunk. Empty for any other model that uses no other, whose glb
-    /// has one node, and for a name not exported.
+    /// its parent's and the indices of its children in the list: one node for each part
+    /// that uses a model or has a pivot, however deeply nested, two for a pivoted part
+    /// that uses a model (see [`GlbNode`]). A `chunk=` terrain lists its own node,
+    /// without a mesh, and a child node for each chunk. Empty for any other model, whose
+    /// glb has one node, and for a name not exported.
     pub fn nodes(&self, name: &str) -> Vec<GlbNode> {
         let Some((_, e)) = self.models.iter().find(|(n, _)| n == name) else {
             return Vec::new();
@@ -799,13 +812,17 @@ impl Export {
                 name: name.to_owned(),
                 model: name.to_owned(),
                 matrix: None,
+                parent: None,
                 children: (1..=chunks.len()).collect(),
+                pivot: None,
             }];
             nodes.extend(chunks.iter().map(|(at, _)| GlbNode {
                 name: chunk_name(name, *at),
                 model: name.to_owned(),
                 matrix: None,
+                parent: Some(0),
                 children: Vec::new(),
+                pivot: None,
             }));
             return nodes;
         }
@@ -816,9 +833,11 @@ impl Export {
             .iter()
             .map(|n| GlbNode {
                 name: n.name.clone(),
-                model: tree.parts[n.part].0.clone(),
-                matrix: n.matrix,
+                model: self.graph.name(tree.parts[n.part].1).to_owned(),
+                matrix: n.parent.map(|_| n.local()),
+                parent: n.parent,
                 children: n.children.clone(),
+                pivot: n.pivot,
             })
             .collect()
     }
@@ -867,12 +886,17 @@ impl Export {
             let mesh = self.built.whole(*e);
             return gltf::glb(&[gltf::Part { name, mesh }], png);
         };
+        let empty = Mesh::default();
         let parts: Vec<gltf::Part> = tree
             .parts
             .iter()
-            .map(|(name, e)| gltf::Part {
+            .map(|(name, e, piece)| gltf::Part {
                 name,
-                mesh: self.built.own(*e),
+                mesh: match piece {
+                    MeshPart::Own => self.built.node_mesh(*e),
+                    MeshPart::Pivoted(i) => self.built.piece(*e, *i),
+                    MeshPart::Empty => &empty,
+                },
             })
             .collect();
         let nodes: Vec<gltf::Node> = tree
@@ -883,7 +907,12 @@ impl Export {
                 part: n.part,
                 matrix: n.matrix,
                 children: n.children.clone(),
-                trs: None,
+                // A pivot is a translation alone, so that an animation can turn it.
+                trs: n.translation.map(|translation| Instance {
+                    translation,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                }),
                 instances: None,
             })
             .collect();

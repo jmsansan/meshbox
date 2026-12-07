@@ -18,7 +18,7 @@ Usage:
   meshbox check <file> [--json]
       Validate a file and print its diagnostics.
   meshbox render <file> --out <dir> [--scale <n>] [--model <name>]
-                 [--variants <n>] [--json]
+                 [--variants <n>] [--pivots] [--json]
       Validate a file, then write model-<name>.glb for each model (or only
       --model), palette.png, preview.png, scatter-<name>.glb for each scatter
       (without --model) and meshbox.json to <dir>. With
@@ -34,6 +34,7 @@ Options:
   --scale <n>   Pixels per voxel in the preview, 1..=32 (default 8).
   --model <n>   Write only this model's glb and preview.
   --variants <n> Render <n> seeds of the generated --model, 1..=256.
+  --pivots      Mark each part's pivot with a cross in the preview.
   -h, --help    Print this help.
   -V, --version Print the version.
 
@@ -55,6 +56,8 @@ struct Options {
     model: Option<String>,
     /// `--variants N`: render the `--model` generator's seeds instead.
     variants: Option<u32>,
+    /// `--pivots`: mark each part's pivot in the preview.
+    pivots: bool,
     json: bool,
 }
 
@@ -142,6 +145,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut model = None;
     let mut variants = None;
     let mut json = false;
+    let mut pivots = false;
     while let Some(arg) = iter.next() {
         // An option is not a value: `--out --json` is missing the directory.
         let mut value = |name: &str| {
@@ -152,6 +156,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         };
         match arg.as_str() {
             "--json" => json = true,
+            "--pivots" if command == "render" => pivots = true,
             "--out" if command == "render" => {
                 let dir = value("--out")?;
                 // An empty directory, as an unset variable gives, is not the current one.
@@ -211,6 +216,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         scale: scale.unwrap_or(PreviewOptions::default().scale),
         model,
         variants,
+        pivots,
         json,
     })
 }
@@ -557,6 +563,7 @@ fn render(
     let preview_options = PreviewOptions {
         scale: options.scale,
         grid: true,
+        pivots: options.pivots,
     };
     let preview = match columns {
         Some(c) => document.preview_grid_with(&names, c, &preview_options, limits),
@@ -666,7 +673,7 @@ fn render(
             }
         })
         .collect();
-    let mut json = String::from("{\n  \"format\": \"meshbox\",\n  \"version\": 1,\n");
+    let mut json = String::from("{\n  \"format\": \"meshbox\",\n  \"version\": 2,\n");
     let _ = writeln!(
         json,
         "  \"generator\": \"meshbox {}\",",
@@ -856,9 +863,11 @@ fn model_json(
             format!("[{}]", values.join(", "))
         });
         let children: Vec<String> = n.children.iter().map(|c| c.to_string()).collect();
+        let parent = n.parent.map_or("null".to_owned(), |p| p.to_string());
+        let pivot = n.pivot.map_or("null".to_owned(), v3);
         let _ = write!(
             out,
-            "{}\n        {{\"name\": {}, \"model\": {}, \"matrix\": {matrix}, \"children\": [{}]}}",
+            "{}\n        {{\"name\": {}, \"model\": {}, \"parent\": {parent}, \"matrix\": {matrix}, \"pivot\": {pivot}, \"children\": [{}]}}",
             if i == 0 { "" } else { "," },
             quote(&n.name),
             quote(&n.model),
