@@ -2,7 +2,7 @@
 
 mod common;
 
-use meshbox::{Document, ErrorCode, Instance, Instancing, Limits, Mesh};
+use meshbox::{Document, ErrorCode, Instance, Instancing, Limits, Mesh, PreviewOptions};
 
 const BASE: &str = "\
 palette forest
@@ -466,4 +466,44 @@ fn the_dart_limit_counts_every_scatter_of_the_document() {
         "terrain big 100x100 cell=2 palette=forest key=G\n  noise cell=6 range=0..1\nscatter a on=big\n  {one}\n"
     );
     assert!(doc(&alone).scatter("a").unwrap().groups().is_empty());
+}
+
+#[test]
+fn the_scene_draws_the_terrain_and_its_instances() {
+    let d = doc(FOREST);
+    let options = PreviewOptions {
+        scale: 2,
+        grid: true,
+    };
+    let scene = d.preview_scatter("forest", &options).unwrap();
+    // The same view without instances is the terrain alone: the instances change it.
+    let bare = doc("scatter forest on=meadow seed=4\n  place boulder spacing=5 density=0\n");
+    let empty = bare.preview_scatter("forest", &options).unwrap();
+    assert_ne!(scene, empty);
+    // Deterministic.
+    assert_eq!(scene, d.preview_scatter("forest", &options).unwrap());
+    // The whole sheet ends with the scene: it is taller than the models alone.
+    let names = d.model_names();
+    let models = d
+        .preview_models_with(&names, &options, &Limits::default())
+        .unwrap();
+    let sheet = d.preview_with(&options, &Limits::default()).unwrap();
+    assert!(sheet.height() >= models.height() + scene.height() - 16);
+    assert_eq!(
+        d.preview_scatter("nothing", &options).unwrap_err().code,
+        ErrorCode::UnknownName
+    );
+    // Every instance's triangles count toward the limit.
+    let ground = d.mesh("meadow").unwrap().indices.len() as u64 / 3;
+    let tight = Limits {
+        max_triangles: ground + 10,
+        ..Limits::default()
+    };
+    assert!(d.preview_models_with(&["meadow"], &options, &tight).is_ok());
+    assert_eq!(
+        d.preview_scatter_with("forest", &options, &tight)
+            .unwrap_err()
+            .code,
+        ErrorCode::LimitExceeded
+    );
 }

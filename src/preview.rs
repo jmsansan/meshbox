@@ -11,6 +11,7 @@ use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
 use crate::palette::Palette;
 use crate::raster::{Canvas, SUBPIXEL, Vertex, blend};
+use crate::scatter::Scatter;
 use crate::terrain;
 use crate::{Color, Error, ErrorCode, Image, Limits, Result, label_font};
 
@@ -382,10 +383,12 @@ fn check_scale(options: &PreviewOptions) -> Result<()> {
     Ok(())
 }
 
-/// The preview sheet of `models`: a row per model, its name above four views.
+/// The preview sheet of `models`: a row per model, its name above four views; then a
+/// row per scene, its label above its 3/4 view.
 pub(crate) fn sheet(
     doc: &Document,
     models: &[Entry],
+    scenes: &[Scene],
     options: &PreviewOptions,
     limits: &Limits,
 ) -> Result<Image> {
@@ -409,7 +412,17 @@ pub(crate) fn sheet(
         height = height.saturating_add(row_height.saturating_add(ROW_GAP));
         rows.push((row, frames, row_height));
     }
-    let height = if rows.is_empty() {
+    let mut scene_rows = Vec::new();
+    for scene in scenes {
+        let frame = scene_frame(scene, options);
+        limits.check_image(frame.width, frame.height)?;
+        let row_width = frame.width.max(label_font::width(&scene.label));
+        let row_height = (label_font::HEIGHT + LABEL_GAP).saturating_add(frame.height);
+        width = width.max(row_width.saturating_add(2 * MARGIN));
+        height = height.saturating_add(row_height.saturating_add(ROW_GAP));
+        scene_rows.push((scene, frame, row_height));
+    }
+    let height = if rows.is_empty() && scene_rows.is_empty() {
         2 * MARGIN
     } else {
         height - ROW_GAP + MARGIN
@@ -427,6 +440,17 @@ pub(crate) fn sheet(
             copy(&mut sheet, &image, x, top);
             x += frame.width + GAP;
         }
+        y += row_height + ROW_GAP;
+    }
+    for (scene, frame, row_height) in scene_rows {
+        label_font::draw(&mut sheet, MARGIN, y, &scene.label, LABEL);
+        let image = scene_view(scene, &frame, limits)?;
+        copy(
+            &mut sheet,
+            &image,
+            MARGIN,
+            y + label_font::HEIGHT + LABEL_GAP,
+        );
         y += row_height + ROW_GAP;
     }
     Ok(sheet)
@@ -514,4 +538,127 @@ fn copy(sheet: &mut Image, view: &Image, x: u32, y: u32) {
             }
         }
     }
+}
+
+/// A scatter drawn whole: its terrain and every instance on it, in the terrain's
+/// units, under a label.
+pub(crate) struct Scene {
+    label: String,
+    min: [f32; 3],
+    max: [f32; 3],
+    opaque: Vec<Tri>,
+    clear: Vec<Tri>,
+}
+
+/// The scene of `scatter`: the triangles of its terrain, then of each instance,
+/// scaled, turned about Y and moved onto the terrain, at most `max_triangles` in all.
+pub(crate) fn scene(doc: &Document, scatter: &Scatter, limits: &Limits) -> Result<Scene> {
+    let max = limits.max_triangles;
+    let over = || {
+        Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "The scene of scatter `{}` has more triangles than the limit of {max}",
+                scatter.name()
+            ),
+        )
+    };
+    let ground = doc.find(scatter.terrain())?;
+    let (at, cell) = model::placement(doc, ground);
+    let (mut opaque, mut clear) =
+        model::triangles(doc, ground, max).ok_or_else(|| too_many(scatter.terrain(), limits))?;
+    let mut count = (opaque.len() + clear.len()) as u64;
+    let made = doc.scatter_variants(scatter, limits)?;
+    for g in scatter.groups() {
+        let from = doc.group_document(&made, g);
+        let entry = from.find(g.model())?;
+        let (origin, unit) = model::placement(from, entry);
+        let (o, c) = model::triangles(from, entry, max).ok_or_else(over)?;
+        let each = (o.len() + c.len()) as u64;
+        count = count.saturating_add(each.saturating_mul(g.instances().len() as u64));
+        if count > max {
+            return Err(over());
+        }
+        for i in g.instances() {
+            // A turn about Y, `[0, sin θ/2, 0, cos θ/2]`: cos θ and sin θ.
+            let [_, qy, _, qw] = i.rotation;
+            let (cos, sin) = (qw * qw - qy * qy, 2.0 * qw * qy);
+            let turn = |v: [f32; 3]| [cos * v[0] + sin * v[2], v[1], cos * v[2] - sin * v[0]];
+            // The model's units to the terrain's, scaled.
+            let k = unit * i.scale / cell;
+            let place = |t: &Tri| Tri {
+                corners: t.corners.map(|q| {
+                    let local = turn([0, 1, 2].map(|a| (q[a] - origin[a]) * k));
+                    [0, 1, 2].map(|a| at[a] + i.translation[a] / cell + local[a])
+                }),
+                normal: turn(t.normal),
+                color: t.color,
+            };
+            opaque.extend(o.iter().map(place));
+            clear.extend(c.iter().map(place));
+        }
+    }
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for t in opaque.iter().chain(&clear) {
+        for q in t.corners {
+            for a in 0..3 {
+                min[a] = min[a].min(q[a]);
+                max[a] = max[a].max(q[a]);
+            }
+        }
+    }
+    if min[0] > max[0] {
+        (min, max) = ([0.0; 3], [0.0; 3]);
+    }
+    Ok(Scene {
+        label: format!(
+            "{} on {}: {} instances",
+            scatter.name(),
+            scatter.terrain(),
+            scatter.instance_count()
+        ),
+        min,
+        max,
+        opaque,
+        clear,
+    })
+}
+
+/// A scene's frame: its 3/4 view.
+fn scene_frame(scene: &Scene, options: &PreviewOptions) -> Frame {
+    Frame::new(View::Iso, scene.min, scene.max, options.scale)
+}
+
+/// A scene's 3/4 view.
+fn scene_view(scene: &Scene, frame: &Frame, limits: &Limits) -> Result<Image> {
+    render(
+        frame,
+        &shape_triangles(frame, &scene.opaque),
+        &shape_triangles(frame, &scene.clear),
+        limits,
+    )
+}
+
+/// A scene alone: its label above its 3/4 view.
+pub(crate) fn scene_sheet(
+    scene: &Scene,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Image> {
+    check_scale(options)?;
+    let frame = scene_frame(scene, options);
+    limits.check_image(frame.width, frame.height)?;
+    let width = (2 * MARGIN).saturating_add(frame.width.max(label_font::width(&scene.label)));
+    let height = (2 * MARGIN + label_font::HEIGHT + LABEL_GAP).saturating_add(frame.height);
+    let mut sheet = Image::new_with(width, height, limits)?;
+    sheet.fill_rect(0, 0, width, height, BACKGROUND);
+    label_font::draw(&mut sheet, MARGIN, MARGIN, &scene.label, LABEL);
+    let image = scene_view(scene, &frame, limits)?;
+    copy(
+        &mut sheet,
+        &image,
+        MARGIN,
+        MARGIN + label_font::HEIGHT + LABEL_GAP,
+    );
+    Ok(sheet)
 }

@@ -5,7 +5,7 @@ use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
 use crate::primitive::{self as primitive, Kind};
-use crate::scatter::{Instancing, Scatter};
+use crate::scatter::{InstanceGroup, Instancing, Scatter};
 use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
@@ -193,34 +193,12 @@ impl Document {
     /// `MODEL_N` per instance, with its translation, rotation and scale. Each mesh is
     /// written once. The terrain itself is not in it.
     pub fn scatter_glb_with(&self, name: &str, limits: &Limits) -> Result<Vec<u8>> {
-        let scatter = self.scatter(name).ok_or_else(|| {
-            Error::new(ErrorCode::UnknownName, format!("Unknown scatter `{name}`"))
-        })?;
-        // The variants of each generator placed with `variants=`, made once.
-        let mut made: Vec<(&str, Document)> = Vec::new();
-        for g in &scatter.groups {
-            if g.seed.is_none() || made.iter().any(|(n, _)| *n == g.source) {
-                continue;
-            }
-            let first = self.generator(&g.source).map_or(0, |m| m.seed);
-            let n = scatter
-                .groups
-                .iter()
-                .filter(|h| h.source == g.source)
-                .filter_map(|h| h.seed)
-                .map(|s| s.wrapping_sub(first))
-                .max()
-                .unwrap_or(0)
-                + 1;
-            made.push((&g.source, self.variants_with(&g.source, n as u32, limits)?));
-        }
+        let scatter = self.find_scatter(name)?;
+        let made = self.scatter_variants(scatter, limits)?;
         let mut meshes = Vec::with_capacity(scatter.groups.len());
         let mut vertices = 0u64;
         for g in &scatter.groups {
-            let from = match made.iter().find(|(n, _)| *n == g.source) {
-                Some((_, d)) if g.seed.is_some() => d,
-                _ => self,
-            };
+            let from = self.group_document(&made, g);
             let mesh = from.mesh_with(&g.model, limits)?;
             vertices += mesh.positions.len() as u64;
             if vertices > limits.max_vertices {
@@ -511,15 +489,57 @@ impl Document {
 
     /// The preview sheet of every model, within the default [`Limits`]: a row per
     /// model with its name and size above four views (front, right, top and a 3/4
-    /// view from the front right).
+    /// view from the front right), then a row per scatter with its scene (see
+    /// [`Document::preview_scatter_with`]).
     pub fn preview(&self, options: &PreviewOptions) -> Result<Image> {
         self.preview_with(options, &Limits::default())
     }
 
-    /// The preview sheet of every model, within `limits`.
+    /// The preview sheet of every model and every scatter's scene, within `limits`:
+    /// each scene counts toward `max_triangles` on its own.
     pub fn preview_with(&self, options: &PreviewOptions, limits: &Limits) -> Result<Image> {
-        let names = self.model_names();
-        self.preview_models_with(&names, options, limits)
+        let models = self.order.clone();
+        let scenes = self
+            .scatters
+            .iter()
+            .map(|s| preview::scene(self, s, limits))
+            .collect::<Result<Vec<_>>>()?;
+        preview::sheet(self, &models, &scenes, options, limits)
+    }
+
+    /// The scene of the scatter named `name`, within the default [`Limits`]: see
+    /// [`Document::preview_scatter_with`].
+    pub fn preview_scatter(&self, name: &str, options: &PreviewOptions) -> Result<Image> {
+        self.preview_scatter_with(name, options, &Limits::default())
+    }
+
+    /// The scene of the scatter named `name` within `limits`: its name, terrain and
+    /// count of instances above a 3/4 view of the terrain with every instance on it,
+    /// `options.scale` pixels a terrain cell. Its triangles, the terrain's and every
+    /// instance's, count toward `max_triangles`.
+    ///
+    /// ```
+    /// use meshbox::{Document, PreviewOptions};
+    ///
+    /// let document = Document::parse(
+    ///     "palette p\n  g #4f8a3a\n  s #8f97a3\n\
+    ///      terrain field 8x8 palette=p key=g\n  noise cell=4 range=0..1\n\
+    ///      rock stone palette=p size=4x3x4 keys=s\n\
+    ///      scatter stones on=field seed=1\n  place stone spacing=1 density=0.5\n",
+    /// )?;
+    /// let scene = document.preview_scatter("stones", &PreviewOptions::default())?;
+    /// assert!(scene.width() > 8 * 8);
+    /// # Ok::<(), meshbox::Error>(())
+    /// ```
+    pub fn preview_scatter_with(
+        &self,
+        name: &str,
+        options: &PreviewOptions,
+        limits: &Limits,
+    ) -> Result<Image> {
+        let scatter = self.find_scatter(name)?;
+        let scene = preview::scene(self, scatter, limits)?;
+        preview::scene_sheet(&scene, options, limits)
     }
 
     /// The preview sheet of the models named in `names`, in that order, within
@@ -534,7 +554,7 @@ impl Document {
             .iter()
             .map(|&name| self.find(name))
             .collect::<Result<Vec<_>>>()?;
-        preview::sheet(self, &models, options, limits)
+        preview::sheet(self, &models, &[], options, limits)
     }
 
     /// A grid sheet of the models named in `names`, `columns` a row, within `limits`:
@@ -567,7 +587,51 @@ impl Document {
         preview::grid_sheet(self, &models, columns, options, limits)
     }
 
-    fn find(&self, name: &str) -> Result<Entry> {
+    fn find_scatter(&self, name: &str) -> Result<&Scatter> {
+        self.scatter(name)
+            .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown scatter `{name}`")))
+    }
+
+    /// The variants of each generator that `scatter` places with `variants=`, made
+    /// once: a document of the seeds from the generator's own to the highest drawn.
+    pub(crate) fn scatter_variants<'s>(
+        &self,
+        scatter: &'s Scatter,
+        limits: &Limits,
+    ) -> Result<Vec<(&'s str, Document)>> {
+        let mut made: Vec<(&str, Document)> = Vec::new();
+        for g in &scatter.groups {
+            if g.seed.is_none() || made.iter().any(|(n, _)| *n == g.source) {
+                continue;
+            }
+            let first = self.generator(&g.source).map_or(0, |m| m.seed);
+            let n = scatter
+                .groups
+                .iter()
+                .filter(|h| h.source == g.source)
+                .filter_map(|h| h.seed)
+                .map(|s| s.wrapping_sub(first))
+                .max()
+                .unwrap_or(0)
+                + 1;
+            made.push((&g.source, self.variants_with(&g.source, n as u32, limits)?));
+        }
+        Ok(made)
+    }
+
+    /// The document that holds the model `g` draws: its variants', or this one.
+    pub(crate) fn group_document<'a>(
+        &'a self,
+        made: &'a [(&str, Document)],
+        g: &InstanceGroup,
+    ) -> &'a Document {
+        match made.iter().find(|(n, _)| *n == g.source) {
+            Some((_, d)) if g.seed.is_some() => d,
+            _ => self,
+        }
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Result<Entry> {
         self.order
             .iter()
             .copied()

@@ -438,11 +438,7 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
         let (mut opaque, mut clear) = own_triangles(doc, e, max)?;
         if let Source::Shapes(m) = doc.source(e) {
             for u in &m.uses {
-                let (origin, unit) = match doc.source(u.model) {
-                    Source::Voxels(v) => (v.origin, v.unit),
-                    Source::Shapes(s) => (s.origin, s.unit),
-                    Source::Terrain(t) => (t.origin(), t.cell),
-                };
+                let (origin, unit) = placement(doc, u.model);
                 let k = unit / m.unit;
                 let moved = |t: &Tri| {
                     let corners = t.corners.map(|q| {
@@ -551,4 +547,14 @@ pub(crate) fn use_bounds(
         let v = u.transform.apply(local);
         [u.at[0] + v[0], u.at[1] + v[1], u.at[2] + v[2]]
     })
+}
+
+/// A model's origin in its units, and its unit in meters: a point `q` of its
+/// triangles is `(q - origin) * unit` meters from where it stands.
+pub(crate) fn placement(doc: &Document, e: Entry) -> ([f32; 3], f32) {
+    match doc.source(e) {
+        Source::Voxels(v) => (v.origin, v.unit),
+        Source::Shapes(s) => (s.origin, s.unit),
+        Source::Terrain(t) => (t.origin(), t.cell),
+    }
 }

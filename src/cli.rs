@@ -560,6 +560,8 @@ fn render(
     };
     let preview = match columns {
         Some(c) => document.preview_grid_with(&names, c, &preview_options, limits),
+        // The whole document: its scatters' scenes too.
+        None if options.model.is_none() => document.preview_with(&preview_options, limits),
         None => document.preview_models_with(&names, &preview_options, limits),
     }
     .map_err(invalid)?;

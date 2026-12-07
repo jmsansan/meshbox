@@ -245,3 +245,31 @@ terrain meadow 64x64 cell=0.25 palette=ground key=g chunk=16 skirt=0.5
   path    key=s width=3 points=20,24 22,36 30,50 34,63
   water   level=0.25 key=w
   borders dither=bayer4
+
+; A forest's models, grown from seeds: each seed after the first is a variant.
+palette forest
+  t #5a3a22   ; bark
+  T #7a5232   ; bark, lit
+  l #2f5e2a   ; leaves, shaded
+  L #4f8a3a   ; leaves
+  h #7fb24e   ; leaves, lit
+  r #c8463c   ; flowers
+  y #e8c23a   ; flowers
+  m #3e4450   ; stone, shaded
+  n #5c6370   ; stone
+  N #8f97a3   ; stone, lit
+
+tree oak palette=forest seed=12
+  trunk   height=36 radius=3 taper=0.6 key=t segments=6
+  branch  levels=2 count=3 angle=35 length=0.6 jitter=20 key=T
+  leaves  style=blob size=12 keys=l,L,h dither=bayer4
+
+bush shrub palette=forest seed=5 size=12x9x12 keys=l,L,h flowers=r,y density=8 dither=bayer2
+rock boulder palette=forest seed=3 size=14x9x12 roughness=40 keys=m,n,N
+
+; The forest over the meadow, as instances: oaks on the gentle ground, shrubs near
+; them, boulders anywhere dry; none on the path or in the pond.
+scatter forest on=meadow seed=4
+  place oak     variants=4 spacing=2.5 density=0.12 slope<30 height=0.4..2.5 avoid=s,w
+  place shrub   variants=3 spacing=1 density=0.5 near=oak:2.5 avoid=s,w
+  place boulder spacing=3 density=0.04 rotate=random scale=0.8..1.3 avoid=s,w

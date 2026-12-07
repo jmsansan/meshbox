@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-07)
+
+Seeded generators and scattering.
 
 - Seeded tree generator (#29): `tree NAME palette=P [seed=] [unit=]` with `trunk`
   (height, radius, taper, segments, key), `branch` (levels, count, angle, length,
@@ -35,6 +37,13 @@
   `meshbox render` writes `scatter-NAME.glb` and a `scatters` list in `meshbox.json`.
   A document's scatters throw at most 2^24 darts, place at most 262144 instances and
   make at most 2^28 distance tests.
+- Scene previews (#32): `Document::preview_scatter` and `preview_scatter_with` draw a
+  scatter's terrain with every instance on it in a 3/4 view, its triangles within
+  `max_triangles`; `Document::preview` and `meshbox render` (without `--model`) end
+  the sheet with a scene per scatter.
+- The showcase grows an oak, a shrub and a boulder from seeds and scatters their
+  variants over the meadow, off the path and out of the pond; the README gains a
+  section on seeds and the stability promise.
 
 ## 0.3.0 (2026-12-05)
 
