@@ -62,11 +62,13 @@ fn all(d: &Document, name: &str) -> Vec<(String, Instance)> {
         .collect()
 }
 
-/// The height of the mesh's triangle under `(x, z)`, if any, from its upward faces.
+/// The height of the mesh's ground under `(x, z)`, if any, from its upward faces: the
+/// water's surface left out.
 fn mesh_height(mesh: &Mesh, x: f32, z: f32) -> Option<f32> {
     let (x, z) = (f64::from(x), f64::from(z));
     let mut best: Option<f64> = None;
-    for t in mesh.indices.chunks(3) {
+    let ground = mesh.indices.len() - mesh.water_indices().len();
+    for t in mesh.indices[..ground].chunks(3) {
         let p: Vec<[f64; 3]> = t
             .iter()
             .map(|&i| mesh.positions[i as usize].map(f64::from))
@@ -224,19 +226,24 @@ fn a_mask_and_terraces_bound_the_instances() {
         // Cells 0..6 and 0..5 of 24 by 20 cells of 1.5 m, centered.
         assert!(x < -18.0 + 9.0 && z < -15.0 + 7.5, "{x},{z}");
     }
-    let terraced = Document::parse(&format!(
-        "{}scatter s on=meadow seed=2\n  place boulder spacing=1 density=0.5\n",
-        BASE.replace(
-            "palette=forest key=G",
-            "palette=forest key=G style=terraced"
-        )
-    ))
-    .unwrap();
-    let ground = terraced.mesh("meadow").unwrap();
-    for (_, i) in all(&terraced, "s") {
-        let [x, y, z] = i.translation;
-        let h = mesh_height(&ground, x, z).unwrap();
-        assert!((h - y).abs() < 1e-3, "{x},{z}: {y} vs {h}");
+    // On flat and terraced terrains too, each sits on the surface within a millimeter.
+    for style in ["flat", "terraced"] {
+        let styled = Document::parse(&format!(
+            "{}scatter s on=meadow seed=2\n  place boulder spacing=1 density=0.5\n",
+            BASE.replace(
+                "palette=forest key=G",
+                &format!("palette=forest key=G style={style}")
+            )
+        ))
+        .unwrap();
+        let ground = styled.mesh("meadow").unwrap();
+        let list = all(&styled, "s");
+        assert!(list.len() > 10, "{style}");
+        for (_, i) in list {
+            let [x, y, z] = i.translation;
+            let h = mesh_height(&ground, x, z).unwrap();
+            assert!((h - y).abs() < 1e-3, "{style} {x},{z}: {y} vs {h}");
+        }
     }
 }
 

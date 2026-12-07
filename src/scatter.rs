@@ -4,16 +4,18 @@
 //! The algorithm is pinned, as the generators' are: the same seed gives the same
 //! instances on every platform and in every later 0.x version, and a change is noted
 //! in the CHANGELOG. Every step is `f64` arithmetic on the terrain's `f32` heights
-//! and the crate's random stream; the only platform function is the square root.
+//! and the crate's random stream, with no platform function (no square root or
+//! trigonometry: turns come from the crate's own series).
 //!
 //! The `place` lines run in order. Line `i` (from 0) draws from the stream of
 //! `mix(seed ^ (i + 1))` (SplitMix64's finalizer). It throws
 //! `floor(density × width × depth)` darts, the terrain's width and depth in meters,
 //! and for each:
 //!
-//! 1. draws `x` then `z`, each `(next_u64 >> 11) / 2^53` times the width or depth: a
-//!    point in meters from the terrain's back left corner, in the cell
-//!    `(floor(x / cell), floor(z / cell))`;
+//! 1. draws `x` then `z`, each `u = (next_u64 >> 11) / 2^53` times the width or depth
+//!    `W`, rounded to where it is written: `f64(f32(u × W − W / 2)) + W / 2`, a point
+//!    in meters from the terrain's back left corner, in the cell
+//!    `(min(floor(x / cell), w - 1), min(floor(z / cell), d - 1))`;
 //! 2. keeps it only if the cell is open in the `mask`, has no key of `avoid` (the
 //!    water's key counts for a cell under water), is no steeper than `slope<D` (the
 //!    cell's mean slope, as a painting rule measures it), has a surface height within
@@ -40,7 +42,14 @@ pub(crate) const MAX_INSTANCES: usize = 1 << 18;
 pub(crate) struct Budget {
     pub darts: u64,
     pub instances: usize,
+    /// Distance tests between a dart and the instances near it.
+    pub tests: u64,
 }
+
+/// The most distance tests (a dart against an instance near it, for `spacing` or
+/// `near=`) a document's scatters make, all together. Darts and instances alone do not
+/// bound the work: dense earlier lines can crowd a later line's neighborhoods.
+pub(crate) const MAX_TESTS: u64 = 1 << 28;
 
 /// How a scatter's glb draws its instances.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -180,6 +189,8 @@ pub(crate) enum TooMany {
     Darts(usize),
     /// More than [`MAX_INSTANCES`] instances in the document, reached on that line.
     Instances(usize),
+    /// More than [`MAX_TESTS`] distance tests in the document, reached on that line.
+    Tests(usize),
 }
 
 /// The number of darts a line throws on a terrain of `size` meters.
@@ -255,8 +266,9 @@ impl Buckets {
         self.map.entry(k).or_default().push(p);
     }
     /// Whether a point is closer to `p` than `r` (or within `r` when `inclusive`),
-    /// with `r` at most the side.
-    fn any_within(&self, p: [f64; 2], r: f64, inclusive: bool) -> bool {
+    /// with `r` at most the side. Each point tested takes one of `tests`; `None` when
+    /// they run out.
+    fn any_within(&self, p: [f64; 2], r: f64, inclusive: bool, tests: &mut u64) -> Option<bool> {
         let (i, j) = self.key(p);
         let r2 = r * r;
         for a in i - 1..=i + 1 {
@@ -265,15 +277,16 @@ impl Buckets {
                     continue;
                 };
                 for q in list {
+                    *tests = tests.checked_sub(1)?;
                     let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
                     let d2 = dx * dx + dz * dz;
                     if d2 < r2 || (inclusive && d2 <= r2) {
-                        return true;
+                        return Some(true);
                     }
                 }
             }
         }
-        false
+        Some(false)
     }
 }
 
@@ -360,12 +373,16 @@ pub(crate) fn scatter(
                 }
             }
             if let Some((b, r)) = &near {
-                if !b.any_within([x, z], *r, true) {
-                    continue;
+                match b.any_within([x, z], *r, true, &mut budget.tests) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return Err(TooMany::Tests(i)),
                 }
             }
-            if spaced.any_within([x, z], place.spacing, false) {
-                continue;
+            match spaced.any_within([x, z], place.spacing, false, &mut budget.tests) {
+                Some(false) => {}
+                Some(true) => continue,
+                None => return Err(TooMany::Tests(i)),
             }
             if budget.instances == 0 {
                 return Err(TooMany::Instances(i));
@@ -440,4 +457,55 @@ pub(crate) fn scatter(
         instancing,
         groups,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(spacing: f64, density: f64) -> Place {
+        Place {
+            model: "m".to_owned(),
+            seed: None,
+            variants: 1,
+            spacing,
+            density,
+            slope: None,
+            height: None,
+            avoid: Vec::new(),
+            mask: None,
+            near: None,
+            rotate: false,
+            scale: None,
+        }
+    }
+
+    #[test]
+    fn distance_tests_are_bounded() {
+        let d = crate::Document::parse(
+            "palette p\n  g #00ff00\nterrain t 8x8 palette=p key=g\nmodel m palette=p\n  box size=1x1x1 key=g\n",
+        )
+        .unwrap();
+        let t = d.terrain("t").unwrap();
+        // Dense small instances, then a line with a wide spacing whose darts each test
+        // many of them.
+        let places = [line(0.05, 200.0), line(4.0, 50.0)];
+        let budget = |tests| Budget {
+            darts: MAX_DARTS,
+            instances: MAX_INSTANCES,
+            tests,
+        };
+        let mut wide = budget(MAX_TESTS);
+        assert!(scatter("s", t, Instancing::Gpu, 1, &places, &mut wide).is_ok());
+        let used = MAX_TESTS - wide.tests;
+        assert!(used > 100_000, "{used}");
+        let mut tight = budget(used - 1);
+        assert!(matches!(
+            scatter("s", t, Instancing::Gpu, 1, &places, &mut tight),
+            Err(TooMany::Tests(_))
+        ));
+        let mut exact = budget(used);
+        assert!(scatter("s", t, Instancing::Gpu, 1, &places, &mut exact).is_ok());
+        assert_eq!(exact.tests, 0);
+    }
 }

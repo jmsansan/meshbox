@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use super::lex::{Node, Token};
 use super::{Header, Parsed, Parser, check_name, decimal, duplicate, no_children};
 use crate::document::Document;
-use crate::scatter::{self, Budget, Instancing, MAX_DARTS, MAX_INSTANCES, Place, Scatter, TooMany};
+use crate::scatter::{
+    self, Budget, Instancing, MAX_DARTS, MAX_INSTANCES, MAX_TESTS, Place, Scatter, TooMany,
+};
 use crate::{Error, ErrorCode};
 
 /// The largest spacing, `near=` distance or height, in meters.
@@ -379,6 +381,7 @@ impl<'a> Parser<'a, '_> {
         let mut budget = Budget {
             darts: MAX_DARTS,
             instances: MAX_INSTANCES,
+            tests: MAX_TESTS,
         };
         'scatters: for def in &defs {
             if let Some(&at) = first.get(def.name.text) {
@@ -506,7 +509,15 @@ impl<'a> Parser<'a, '_> {
                 Err(TooMany::Darts(i)) => self.errors.push(def.places[i].keyword.error(
                     ErrorCode::LimitExceeded,
                     format!(
-                        "A document's scatters throw at most {MAX_DARTS} darts (density times the terrain's area, line by line); this line goes over"
+                        "A document's scatters throw at most {MAX_DARTS} darts (density times the terrain's area, line by line); this line of scatter `{}` goes over",
+                        def.name.text
+                    ),
+                )),
+                Err(TooMany::Tests(i)) => self.errors.push(def.places[i].keyword.error(
+                    ErrorCode::LimitExceeded,
+                    format!(
+                        "A document's scatters make at most {MAX_TESTS} distance tests (a dart against the instances near it); this line of scatter `{}` goes over: fewer darts, or a larger spacing on earlier lines",
+                        def.name.text
                     ),
                 )),
                 Err(TooMany::Instances(i)) => self.errors.push(def.places[i].keyword.error(

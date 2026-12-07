@@ -33,7 +33,8 @@
   `Document::scatter_glb` writes each mesh once and its instances with
   `EXT_mesh_gpu_instancing` (or as plain nodes with `instancing=nodes`).
   `meshbox render` writes `scatter-NAME.glb` and a `scatters` list in `meshbox.json`.
-  A document's scatters throw at most 2^24 darts and place at most 262144 instances.
+  A document's scatters throw at most 2^24 darts, place at most 262144 instances and
+  make at most 2^28 distance tests.
 
 ## 0.3.0 (2026-12-05)
 

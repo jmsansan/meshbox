@@ -662,7 +662,8 @@ meter over the terrain, seeded, and keeps those that pass its filters and are at
 least `S` meters from every instance placed so far (dart throwing, which samples a
 Poisson disk). Its options:
 
-- `slope<DEG`: no steeper cell, by its mean slope as a painting rule measures it.
+- `slope<DEG`: no steeper cell (a slope of `DEG` itself passes), by its mean slope as
+  a painting rule measures it; `DEG` is whole degrees, 0 to 90.
 - `height=LOW..HIGH`: the surface's height under the instance, in meters.
 - `avoid=K,K,...`: no cell painted with these keys; a water key avoids the cells
   under water.
@@ -674,12 +675,13 @@ Poisson disk). Its options:
 - A `mask` block under the line, a row of `#` (open) and `.` (closed) for each row
   of cells, limits it to the open cells.
 
-Every instance sits on the terrain's mesh: the plane of the cell's triangle under it,
+Every instance sits on the terrain's ground (under water, on the bed): the plane of the cell's triangle under it,
 or a terraced cell's top. The same seed gives the same instances on every platform
 and in every later 0.x version; the algorithm is pinned in `src/scatter.rs`. With
 `instancing=gpu`, the glb has a node per model drawn with `EXT_mesh_gpu_instancing`;
 with `instancing=nodes`, a node per instance for viewers without it. The `place` lines throw
-at most 2^24 darts and place at most 262144 instances, all of a document's scatters together.
+at most 2^24 darts, place at most 262144 instances and test at most 2^28 distances (a
+dart against an instance near it), all of a document's scatters together.
 
 ### Imports
 
