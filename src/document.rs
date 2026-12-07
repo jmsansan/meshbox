@@ -5,6 +5,7 @@ use crate::palette::{Palette, PaletteTexture};
 use crate::preview::{self, PreviewOptions};
 use crate::primitive::ShapeModel;
 use crate::primitive::{self as primitive, Kind};
+use crate::scatter::{Instancing, Scatter};
 use crate::terrain::{HeightGrid, Terrain};
 use crate::voxel::VoxelModel;
 use crate::{Error, ErrorCode, Image, Limits, Result, gltf, png, text};
@@ -33,6 +34,8 @@ pub struct Document {
     pub(crate) generated: Vec<Generated>,
     /// Every model, of voxels or of primitives, in definition order.
     pub(crate) order: Vec<Entry>,
+    /// The scatters, in definition order.
+    pub(crate) scatters: Vec<Scatter>,
 }
 
 /// A model of a document by kind and index.
@@ -166,6 +169,145 @@ impl Document {
         self.generated.iter().find(|t| t.name == name)
     }
 
+    /// The scatters, in definition order.
+    pub fn scatters(&self) -> &[Scatter] {
+        &self.scatters
+    }
+
+    /// The scatter named `name`.
+    pub fn scatter(&self, name: &str) -> Option<&Scatter> {
+        self.scatters.iter().find(|s| s.name == name)
+    }
+
+    /// The scatter named `name` as binary glTF, within the default [`Limits`]: see
+    /// [`Document::scatter_glb_with`].
+    pub fn scatter_glb(&self, name: &str) -> Result<Vec<u8>> {
+        self.scatter_glb_with(name, &Limits::default())
+    }
+
+    /// The scatter named `name` as binary glTF: a node named after the scatter, at the
+    /// terrain's origin, with a child node for each model drawn. With
+    /// [`Instancing::Gpu`], that node draws the model's mesh once per instance through
+    /// `EXT_mesh_gpu_instancing` (`TRANSLATION`, and `ROTATION` and `SCALE` when any
+    /// instance is turned or scaled); with [`Instancing::Nodes`], it has a child node
+    /// `MODEL_N` per instance, with its translation, rotation and scale. Each mesh is
+    /// written once. The terrain itself is not in it.
+    pub fn scatter_glb_with(&self, name: &str, limits: &Limits) -> Result<Vec<u8>> {
+        let scatter = self.scatter(name).ok_or_else(|| {
+            Error::new(ErrorCode::UnknownName, format!("Unknown scatter `{name}`"))
+        })?;
+        // The variants of each generator placed with `variants=`, made once.
+        let mut made: Vec<(&str, Document)> = Vec::new();
+        for g in &scatter.groups {
+            if g.seed.is_none() || made.iter().any(|(n, _)| *n == g.source) {
+                continue;
+            }
+            let first = self.generator(&g.source).map_or(0, |m| m.seed);
+            let n = scatter
+                .groups
+                .iter()
+                .filter(|h| h.source == g.source)
+                .filter_map(|h| h.seed)
+                .map(|s| s.wrapping_sub(first))
+                .max()
+                .unwrap_or(0)
+                + 1;
+            made.push((&g.source, self.variants_with(&g.source, n as u32, limits)?));
+        }
+        let mut meshes = Vec::with_capacity(scatter.groups.len());
+        let mut vertices = 0u64;
+        for g in &scatter.groups {
+            let from = match made.iter().find(|(n, _)| *n == g.source) {
+                Some((_, d)) if g.seed.is_some() => d,
+                _ => self,
+            };
+            let mesh = from.mesh_with(&g.model, limits)?;
+            vertices += mesh.positions.len() as u64;
+            if vertices > limits.max_vertices {
+                return Err(Error::new(
+                    ErrorCode::LimitExceeded,
+                    format!(
+                        "The meshes of scatter `{name}` have more vertices than the limit of {}",
+                        limits.max_vertices
+                    ),
+                ));
+            }
+            meshes.push(mesh);
+        }
+        let texture = self.palette_texture_with(limits)?;
+        let png = texture.as_ref().map(|t| png::encode(t.image()));
+        let empty = Mesh::default();
+        let mut parts = vec![gltf::Part {
+            name: &scatter.name,
+            mesh: &empty,
+        }];
+        parts.extend(
+            scatter
+                .groups
+                .iter()
+                .zip(&meshes)
+                .map(|(g, mesh)| gltf::Part {
+                    name: &g.model,
+                    mesh,
+                }),
+        );
+        let instance_names: Vec<Vec<String>> = match scatter.instancing {
+            Instancing::Gpu => Vec::new(),
+            Instancing::Nodes => scatter
+                .groups
+                .iter()
+                .map(|g| {
+                    (0..g.instances.len())
+                        .map(|k| format!("{}_{k}", g.model))
+                        .collect()
+                })
+                .collect(),
+        };
+        let mut nodes = vec![gltf::Node {
+            name: &scatter.name,
+            part: 0,
+            matrix: None,
+            children: Vec::new(),
+            trs: None,
+            instances: None,
+        }];
+        for (i, g) in scatter.groups.iter().enumerate() {
+            let at = nodes.len();
+            nodes[0].children.push(at);
+            match scatter.instancing {
+                Instancing::Gpu => nodes.push(gltf::Node {
+                    name: &g.model,
+                    part: i + 1,
+                    matrix: None,
+                    children: Vec::new(),
+                    trs: None,
+                    instances: meshes[i].bounds().map(|_| g.instances.as_slice()),
+                }),
+                Instancing::Nodes => {
+                    nodes.push(gltf::Node {
+                        name: &g.model,
+                        part: 0,
+                        matrix: None,
+                        children: (at + 1..=at + g.instances.len()).collect(),
+                        trs: None,
+                        instances: None,
+                    });
+                    for (k, instance) in g.instances.iter().enumerate() {
+                        nodes.push(gltf::Node {
+                            name: &instance_names[i][k],
+                            part: i + 1,
+                            matrix: None,
+                            children: Vec::new(),
+                            trs: Some(*instance),
+                            instances: None,
+                        });
+                    }
+                }
+            }
+        }
+        gltf::glb_tree(&parts, &nodes, &[0], png.as_deref())
+    }
+
     /// The variants of the generated model named `name`, within the default
     /// [`Limits`]: a document with the same palettes whose models are the model made
     /// from the `n` seeds `seed..seed + n` (wrapping), named `NAME_sSEED`, in order.
@@ -245,6 +387,7 @@ impl Document {
             });
         }
         Ok(Document {
+            scatters: Vec::new(),
             palettes: self.palettes.clone(),
             order,
             models,
@@ -630,12 +773,16 @@ impl Export {
                 part: 0,
                 matrix: None,
                 children: (1..parts.len()).collect(),
+                trs: None,
+                instances: None,
             }];
             nodes.extend((1..parts.len()).map(|i| gltf::Node {
                 name: parts[i].name,
                 part: i,
                 matrix: None,
                 children: Vec::new(),
+                trs: None,
+                instances: None,
             }));
             return gltf::glb_tree(&parts, &nodes, &[0], png);
         }
@@ -659,6 +806,8 @@ impl Export {
                 part: n.part,
                 matrix: n.matrix,
                 children: n.children.clone(),
+                trs: None,
+                instances: None,
             })
             .collect();
         gltf::glb_tree(&parts, &nodes, &[0], png)

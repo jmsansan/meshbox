@@ -723,7 +723,7 @@ fn meshbox_json_matches_its_documented_schema() {
     let d = dir("schema");
     let file = d.join("art.meshbox");
     let text = format!(
-        "{}{VALID}model scene palette=props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\nterrain field 5x3 cell=2 chunk=2 palette=p key=a\n  raise at=2,1 radius=2 by=1\n",
+        "{}{VALID}model scene palette=props unit=1\n  box size=1x1x1 key=w\n  part c use=cube at=2,0,0 rotate=0,90,0\nterrain field 5x3 cell=2 chunk=2 palette=p key=a\n  raise at=2,1 radius=2 by=1\nscatter dots on=field seed=1\n  place cube spacing=1 density=0.5 rotate=random\n",
         include_str!("../examples/showcase.meshbox")
     );
     std::fs::write(&file, text).unwrap();
@@ -801,6 +801,24 @@ fn meshbox_json_matches_its_documented_schema() {
     assert_eq!(scene.get("nodes").at(1).get("model").str(), "cube");
     assert_eq!(scene.get("nodes").at(1).get("matrix").len(), 16);
     assert_eq!(scene.get("materials").len(), 2);
+    // The scatter: its glb, and its instances by model.
+    let scatters = meta.get("scatters");
+    assert_eq!(scatters.len(), 1);
+    let dots = scatters.at(0);
+    assert_eq!(keys(dots), schema["A scatter"]);
+    assert_eq!(dots.get("file").str(), "scatter-dots.glb");
+    assert_eq!(dots.get("terrain").str(), "field");
+    assert_eq!(dots.get("instancing").str(), "gpu");
+    let groups = dots.get("groups");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(keys(groups.at(0)), schema["A group"]);
+    assert_eq!(groups.at(0).get("model").str(), "cube");
+    assert!(groups.at(0).get("seed").is_null());
+    let instances = groups.at(0).get("instances");
+    assert!(instances.len() > 3);
+    assert_eq!(instances.at(0).len(), 8);
+    let glb = std::fs::read(out.join("scatter-dots.glb")).unwrap();
+    assert_eq!(&glb[..4], b"glTF");
 }
 
 #[test]

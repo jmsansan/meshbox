@@ -24,6 +24,17 @@
 - Breaking, unreleased: `Tree` is now `Generated`, with `kind()` (`"tree"`, `"bush"`
   or `"rock"`), and `Document::trees` and `Document::tree` are
   `Document::generators` and `Document::generator`.
+- Scattering over terrain (#31): `scatter NAME on=TERRAIN [seed=] [instancing=gpu|nodes]`
+  with `place MODEL spacing= density=` lines (`slope<D`, `height=LOW..HIGH`,
+  `avoid=K,...`, `near=MODEL:DIST`, `variants=N`, `rotate=random`, `scale=LOW..HIGH`
+  and a `mask` block) places seeded instances by dart throwing (a Poisson disk), each
+  on the terrain's mesh. The algorithm is pinned in `src/scatter.rs`. `Document::scatters`,
+  `Document::scatter`, `Scatter`, `InstanceGroup`, `Instance` and `Instancing`;
+  `Document::scatter_glb` writes each mesh once and its instances with
+  `EXT_mesh_gpu_instancing` (or as plain nodes with `instancing=nodes`).
+  `meshbox render` writes `scatter-NAME.glb` and a `scatters` list in `meshbox.json`.
+  A document's scatters throw at most 2^24 darts, place at most 262144 instances and
+  make at most 2^28 distance tests.
 
 ## 0.3.0 (2026-12-05)
 

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 use crate::json::quote;
 use crate::mesh::Mesh;
+use crate::scatter::Instance;
 use crate::{Error, ErrorCode, Result};
 
 const ARRAY_BUFFER: u32 = 34962;
@@ -34,6 +35,10 @@ pub(crate) struct Node<'a> {
     pub part: usize,
     pub matrix: Option<[f32; 16]>,
     pub children: Vec<usize>,
+    /// Its translation, turn and uniform scale, for a node placed without a matrix.
+    pub trs: Option<Instance>,
+    /// Instances of its mesh, written with `EXT_mesh_gpu_instancing`.
+    pub instances: Option<&'a [Instance]>,
 }
 
 /// The shortest decimal that reads back as `v`, as JSON takes it.
@@ -102,6 +107,8 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
             part: i,
             matrix: None,
             children: Vec::new(),
+            trs: None,
+            instances: None,
         })
         .collect();
     let roots: Vec<usize> = (0..nodes.len()).collect();
@@ -199,6 +206,39 @@ pub(crate) fn glb_tree(
             let values: Vec<String> = matrix.iter().map(|&v| number(v)).collect();
             let _ = write!(node, ",\"matrix\":[{}]", values.join(","));
         }
+        if let Some(t) = n.trs {
+            let _ = write!(
+                node,
+                ",\"translation\":{},\"rotation\":[{}],\"scale\":{}",
+                vec3(t.translation),
+                t.rotation.map(number).join(","),
+                vec3([t.scale; 3])
+            );
+        }
+        if let Some(list) = n.instances {
+            let floats = |values: &mut dyn Iterator<Item = f32>| -> Vec<u8> {
+                values.flat_map(f32::to_le_bytes).collect()
+            };
+            let tv = w.view(&floats(&mut list.iter().flat_map(|i| i.translation)), None);
+            let mut attributes = format!(
+                "\"TRANSLATION\":{}",
+                w.accessor(tv, FLOAT, list.len(), "VEC3", "")
+            );
+            if list.iter().any(|i| i.rotation != [0.0, 0.0, 0.0, 1.0]) {
+                let rv = w.view(&floats(&mut list.iter().flat_map(|i| i.rotation)), None);
+                let r = w.accessor(rv, FLOAT, list.len(), "VEC4", "");
+                let _ = write!(attributes, ",\"ROTATION\":{r}");
+            }
+            if list.iter().any(|i| i.scale != 1.0) {
+                let sv = w.view(&floats(&mut list.iter().flat_map(|i| [i.scale; 3])), None);
+                let s = w.accessor(sv, FLOAT, list.len(), "VEC3", "");
+                let _ = write!(attributes, ",\"SCALE\":{s}");
+            }
+            let _ = write!(
+                node,
+                ",\"extensions\":{{\"EXT_mesh_gpu_instancing\":{{\"attributes\":{{{attributes}}}}}}}"
+            );
+        }
         if !n.children.is_empty() {
             let list: Vec<String> = n.children.iter().map(|c| c.to_string()).collect();
             let _ = write!(node, ",\"children\":[{}]", list.join(","));
@@ -212,6 +252,9 @@ pub(crate) fn glb_tree(
         "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"meshbox {}\"}}",
         env!("CARGO_PKG_VERSION")
     );
+    if tree.iter().any(|n| n.instances.is_some()) {
+        json.push_str(",\"extensionsUsed\":[\"EXT_mesh_gpu_instancing\"]");
+    }
     let node_list: Vec<String> = roots.iter().map(|i| i.to_string()).collect();
     let _ = write!(
         json,

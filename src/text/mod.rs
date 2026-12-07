@@ -4,6 +4,7 @@ mod derive;
 mod grid;
 mod import;
 pub(crate) mod lex;
+mod scatter;
 mod shapes;
 mod terrain;
 mod tree;
@@ -24,8 +25,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str =
-    "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock` or `bush`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock`, `bush` or `scatter`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -101,6 +101,7 @@ pub(crate) fn parse(
         derived: Vec::new(),
         grids: Vec::new(),
         terrains: Vec::new(),
+        scatters: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -201,6 +202,7 @@ struct Parser<'a, 'l> {
     derived: Vec<derive::DerivedDef<'a>>,
     grids: Vec<grid::GridDef<'a>>,
     terrains: Vec<terrain::TerrainDef<'a>>,
+    scatters: Vec<scatter::ScatterDef<'a>>,
     /// The models in definition order.
     order: Vec<Def>,
     definitions: usize,
@@ -480,6 +482,7 @@ impl<'a> Parser<'a, '_> {
             "tree" => self.tree(node),
             "rock" => self.rock_model(node),
             "bush" => self.bush(node),
+            "scatter" => self.scatter(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -1252,14 +1255,17 @@ impl<'a> Parser<'a, '_> {
             })
             .collect();
         generated.sort_by_key(|g| names.iter().position(|n| *n == g.name));
-        Document {
+        let mut document = Document {
             palettes: kept,
             models,
             shape_models,
             terrains: terrains.into_iter().flatten().collect(),
             order,
             generated,
-        }
+            scatters: Vec::new(),
+        };
+        document.scatters = self.resolve_scatters(&document);
+        document
     }
 
     /// The name of a model's definition.
