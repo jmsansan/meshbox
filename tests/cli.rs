@@ -803,8 +803,10 @@ fn meshbox_json_matches_its_documented_schema() {
     assert_eq!(scene.get("materials").len(), 2);
     // The scatter: its glb, and its instances by model.
     let scatters = meta.get("scatters");
-    assert_eq!(scatters.len(), 1);
-    let dots = scatters.at(0);
+    // The showcase's forest, then these dots.
+    assert_eq!(scatters.len(), 2);
+    assert_eq!(scatters.at(0).get("name").str(), "forest");
+    let dots = scatters.at(1);
     assert_eq!(keys(dots), schema["A scatter"]);
     assert_eq!(dots.get("file").str(), "scatter-dots.glb");
     assert_eq!(dots.get("terrain").str(), "field");

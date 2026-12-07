@@ -21,16 +21,19 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest and a meadow, each from the front, the right, the top and a 3/4 view](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest, a meadow, an oak, a shrub and a boulder, each from the front, the right, the top and a 3/4 view, then the meadow with its forest of oaks, shrubs and boulders](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): eight props for a small forest game and the ground they stand on, as
-`meshbox render` draws them. Three are voxels; the well and the cottage are made of
+The [showcase](examples/showcase.meshbox): props for a small forest game, the ground they stand on and
+its forest, as `meshbox render` draws them. Three are voxels; the well and the cottage are made of
 primitives, the cottage's second window a mirrored copy of its first; the fence is a
 grid stood up and the barrel a grid turned on a lathe; the frosty chest is the chest
 recolored into a palette derived from the first. The meadow is a 64 by 64 terrain:
 seeded noise hills, a plot flattened for the cottage, a sand path up to it, a pond
 in a hollow, dithered borders between its keys, and a glb in 16-cell chunks with
-its heights for a physics engine.
+its heights for a physics engine. The oak, the shrub and the boulder are grown from
+seeds, and a scatter places four oak variants, three shrub variants and turned,
+scaled boulders over the meadow, off the path and out of the pond: the last row is
+that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once.
 
 ## Capabilities
 
@@ -41,7 +44,7 @@ its heights for a physics engine.
 | Voxel models from stacked grids | Available |
 | Greedy meshing to a deterministic mesh | Available |
 | Binary glTF (`.glb`) export | Available |
-| Four-view preview sheet (PNG) | Available |
+| Four-view preview sheet (PNG), and a scene view of each scatter | Available |
 | Imports through a loader, in memory and in WebAssembly | Available |
 | Command-line tool: `check` and `render` | Available |
 | Low-poly primitives with per-face keys | Available |
@@ -531,6 +534,26 @@ cell along one diagonal and the mesh along the shorter one, so the two agree at 
 corners but may differ between them. `meshbox render` writes the heights as
 `terrain-NAME.heights`, little-endian `f32`, described in `meshbox.json`.
 
+### Seeds and stability
+
+Everything random in meshbox, terrain noise, trees, rocks, bushes and scatters,
+comes from SplitMix64 of the crate's own (a stream, or its finalizer as a hash of a
+lattice point), seeded from the `seed=` you write, with the floating-point steps
+written out in the crate rather than left to a platform's math library (no `sin`,
+`cos` or `powf`: turns come from the crate's own series). So a seed is a name for a
+result:
+
+- The same text and seed give the same voxels, meshes and instances on every
+  platform, WebAssembly included, and in every later 0.x version until one whose
+  CHANGELOG notes a change.
+- Each algorithm is pinned and documented where it lives (`src/noise.rs`,
+  `src/generate/`, `src/scatter.rs`), and tests hold its output to a committed hash,
+  run on Linux and on `wasm32-wasip1` in CI.
+- A change to any of them is a breaking change, made only in a new 0.x version and
+  noted in its CHANGELOG.
+- Seeds after a generator's own are its variants (`NAME_sSEED`), so a family of trees
+  is one model and a count.
+
 ### Trees
 
 ```meshbox
@@ -656,6 +679,8 @@ instances, not merged geometry: `Document::scatter` gives each model's list of
 transforms, `Document::scatter_glb` a glb that draws each mesh once, and
 `meshbox render` writes it as `scatter-NAME.glb` and lists the instances in
 `meshbox.json`. The terrain is not in it: both stand on the terrain's origin.
+`Document::preview_scatter` draws the scene, the terrain with every instance on it,
+and the preview sheet ends with it.
 
 Each `place MODEL spacing=S density=D` line, in order, throws `D` darts a square
 meter over the terrain, seeded, and keeps those that pass its filters and are at
@@ -729,7 +754,11 @@ imports (or 256, whichever is less).
   imports them.
 - **Preview sheets.** `Document::preview` draws each model from the front, the right,
   the top and a 3/4 view from the front right, with its name and size above, using a
-  fixed-point software rasterizer: the same pixels on every platform.
+  fixed-point software rasterizer: the same pixels on every platform. After the
+  models, a row per scatter draws its scene: a 3/4 view of the terrain with every
+  instance on it (`Document::preview_scatter` alone), `scale` pixels a terrain cell;
+  a scene's triangles, every instance's counted, are within `max_triangles`, or the
+  sheet draws its terrain alone and says so.
 
 ## Writing models with an assistant
 
@@ -794,7 +823,7 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>
   instances listed in the manifest, as
   [docs/meshbox-json.md](docs/meshbox-json.md) documents. `--model`
   limits the glb files, the heights, the preview and the manifest to one model, and
-  writes no scatter. Nothing is
+  writes no scatter; without it, the preview ends with each scatter's scene. Nothing is
   written when the file has errors or an output does not fit the limits; if a write
   fails, the files written before it stay and `written` lists them. `--scale` is the
   preview's pixels per voxel in the front, right and top views, 1 to 32 (default 8);
