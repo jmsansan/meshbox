@@ -323,6 +323,8 @@ pub(crate) struct TreeNode {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub pivot: Option<[f32; 3]>,
+    /// The meters of a unit of the model whose part it is.
+    pub unit: f32,
 }
 
 impl TreeNode {
@@ -485,6 +487,7 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
         parent: None,
         children: Vec::new(),
         pivot: None,
+        unit: graph.models[&root].unit,
     }];
     let mut stack = vec![(0usize, root, name)];
     while let Some((n, e, path)) = stack.pop() {
@@ -507,6 +510,7 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                 parent: Some(n),
                 children: Vec::new(),
                 pivot: Some(*point),
+                unit: model.unit,
             };
             add(&mut nodes, node);
         }
@@ -523,6 +527,7 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(n),
                         children: Vec::new(),
                         pivot: None,
+                        unit: model.unit,
                     };
                     let index = add(&mut nodes, node);
                     stack.push((index, u.model, name));
@@ -536,6 +541,7 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(n),
                         children: Vec::new(),
                         pivot: Some(point),
+                        unit: model.unit,
                     };
                     let p = add(&mut nodes, pivot);
                     let from = [0, 1, 2].map(|i| (u.at[i] - point[i]) * model.unit);
@@ -547,6 +553,7 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(p),
                         children: Vec::new(),
                         pivot: None,
+                        unit: model.unit,
                     };
                     let index = add(&mut nodes, rest);
                     stack.push((index, u.model, name));

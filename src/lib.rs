@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod clip;
 mod document;
 mod error;
 mod generate;
@@ -37,6 +38,7 @@ mod text;
 mod transform;
 mod voxel;
 
+pub use clip::{Clip, Ease, Pose, Property};
 pub use document::{
     Document, Export, GlbNode, MAX_VARIANTS, check, check_file_with_loader, check_with,
     check_with_loader,

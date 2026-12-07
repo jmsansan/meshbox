@@ -1,5 +1,6 @@
 //! The text format: definitions parsed from lines of words, then resolved.
 
+mod clip;
 mod derive;
 mod grid;
 mod import;
@@ -25,7 +26,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock`, `bush` or `scatter`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock`, `bush`, `scatter` or `clip`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -102,6 +103,7 @@ pub(crate) fn parse(
         grids: Vec::new(),
         terrains: Vec::new(),
         scatters: Vec::new(),
+        clips: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -203,6 +205,7 @@ struct Parser<'a, 'l> {
     grids: Vec<grid::GridDef<'a>>,
     terrains: Vec<terrain::TerrainDef<'a>>,
     scatters: Vec<scatter::ScatterDef<'a>>,
+    clips: Vec<clip::ClipDef<'a>>,
     /// The models in definition order.
     order: Vec<Def>,
     definitions: usize,
@@ -483,6 +486,7 @@ impl<'a> Parser<'a, '_> {
             "rock" => self.rock_model(node),
             "bush" => self.bush(node),
             "scatter" => self.scatter(node),
+            "clip" => self.clip(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -1263,8 +1267,10 @@ impl<'a> Parser<'a, '_> {
             order,
             generated,
             scatters: Vec::new(),
+            clips: Vec::new(),
         };
         document.scatters = self.resolve_scatters(&document);
+        document.clips = self.resolve_clips(&document);
         document
     }
 
