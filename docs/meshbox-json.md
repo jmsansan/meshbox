@@ -9,7 +9,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `format` | string | Always `"meshbox"`. |
-| `version` | integer | The layout's version: `1`. |
+| `version` | integer | The layout's version: `2` since 0.5.0, whose node names are paths (`1` before). |
 | `generator` | string | `meshbox` and the crate's version. |
 | `palette` | string | The palette texture's file, `palette.png`. |
 | `preview` | string | The preview sheet's file, `preview.png`. |
@@ -36,7 +36,7 @@ The file is UTF-8 JSON, written in a fixed order. `version` changes when a field
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | Its path, stable for a game to find a part by: the model's name for the first node, then `MODEL/PART/SUBPART`, each part's name under its parent part's path. A pivoted part that uses a model has a second node, `MODEL/PART:rest`, under its pivot node. A terrain's chunks are `NAME_cX_cZ`. |
+| `name` | string | Its path, stable for a game to find a part by: the model's name for the first node, then `MODEL/PART/SUBPART`, each part's name (the used model's for an unnamed part, so two unnamed uses of one model share a path) under its parent part's path. A pivoted part that uses a model has a second node, `MODEL/PART:rest`, under its pivot node. A terrain's chunks are `NAME_cX_cZ`. |
 | `model` | string | The model the node stands for. The node draws that model's own mesh, without the models it uses and its pivoted shape parts (they are its children); a model with no triangles of its own, as one made of uses only, gives a node without a mesh. A pivoted shape part's node draws that part alone and stands for the model whose part it is; a pivoted use's pivot node draws nothing and stands for the used model. A terrain's chunk nodes stand for the terrain and draw one chunk each. |
 | `parent` | integer, or `null` | The index of its parent in `nodes`; `null` for the first node. |
 | `matrix` | array of 16 numbers, or `null` | Where the node sits in its parent: a column-major 4×4 matrix in meters, as glTF writes it; `null` for the first node and for a terrain's chunks, which sit where the terrain does. A pivot node's is a translation to its pivot alone, which the glb writes as `translation` (with an identity `rotation` and `scale`) so that an animation can turn the node about its pivot. |

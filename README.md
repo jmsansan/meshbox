@@ -304,7 +304,8 @@ A mirrored copy pivots about the mirrored point. Pivots change no merged mesh.
 
 Nodes are named by path, stable for a game to find a part by: the model's name for
 the root, then `MODEL/PART/SUBPART`, each part's name (or the used model's, for an
-unnamed part) under its parent part's path. `Export::nodes` and `meshbox.json` list
+unnamed part) under its parent part's path. Name the parts a game looks up: two
+unnamed parts that use one model share a path. `Export::nodes` and `meshbox.json` list
 each node with its parent, local matrix and pivot, in the glb's order; the pivoted
 shape parts of a model come before its parts that use models. `meshbox render
 --pivots` (or `PreviewOptions::pivots`) marks every pivot with a small cross in the

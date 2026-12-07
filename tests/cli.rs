@@ -155,7 +155,7 @@ fn render_writes_exactly_the_listed_files() {
     // The metadata names each model's file, size, bounds and counts.
     let meta = json::parse(&std::fs::read_to_string(out.join("meshbox.json")).unwrap());
     assert_eq!(meta.get("format").str(), "meshbox");
-    assert_eq!(meta.get("version").usize(), 1);
+    assert_eq!(meta.get("version").usize(), 2);
     let cube = meta.get("models").at(0);
     assert_eq!(cube.get("name").str(), "cube");
     assert_eq!(cube.get("file").str(), "model-cube.glb");

@@ -12,7 +12,9 @@
 - Breaking: glb nodes are named by path, `MODEL/PART/SUBPART`, not by the part's
   name alone. `GlbNode` gains `parent` and `pivot`, and `meshbox.json`'s nodes list
   `parent` and `pivot`. `PreviewOptions` gains `pivots` (a struct literal needs it, or
-  `..PreviewOptions::default()`).
+  `..PreviewOptions::default()`). `meshbox.json`'s `version` is 2.
+- Notes for animating parts: a part without `pivot=` keeps a `matrix`, which glTF
+  does not animate; a pivot turns along its parent model's axes.
 
 ## 0.4.0 (2026-12-07)
 

@@ -673,7 +673,7 @@ fn render(
             }
         })
         .collect();
-    let mut json = String::from("{\n  \"format\": \"meshbox\",\n  \"version\": 1,\n");
+    let mut json = String::from("{\n  \"format\": \"meshbox\",\n  \"version\": 2,\n");
     let _ = writeln!(
         json,
         "  \"generator\": \"meshbox {}\",",

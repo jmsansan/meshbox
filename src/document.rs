@@ -767,7 +767,8 @@ impl Export {
     }
 
     /// How many nodes [`Export::nodes`] lists for the model named `name`, counted
-    /// without listing them: 0 for a model that uses no other, or a name not exported;
+    /// without listing them: 0 for a model that neither uses another nor has pivoted
+    /// parts, or a name not exported;
     /// one more than its chunks for a `chunk=` terrain.
     pub fn node_count(&self, name: &str) -> usize {
         self.models
@@ -797,10 +798,11 @@ impl Export {
     }
 
     /// The nodes of the glb of the model named `name`, its own node first, each with
-    /// the indices of its children in the list: one node for each part that uses a
-    /// model, however deeply nested. A `chunk=` terrain lists its own node, without a mesh, and a
-    /// child node for each chunk. Empty for any other model that uses no other, whose glb
-    /// has one node, and for a name not exported.
+    /// its parent's and the indices of its children in the list: one node for each part
+    /// that uses a model or has a pivot, however deeply nested, two for a pivoted part
+    /// that uses a model (see [`GlbNode`]). A `chunk=` terrain lists its own node,
+    /// without a mesh, and a child node for each chunk. Empty for any other model, whose
+    /// glb has one node, and for a name not exported.
     pub fn nodes(&self, name: &str) -> Vec<GlbNode> {
         let Some((_, e)) = self.models.iter().find(|(n, _)| n == name) else {
             return Vec::new();

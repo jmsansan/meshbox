@@ -112,8 +112,9 @@ impl Built {
 
 /// Meshes `roots` and every model they use, each once, with the whole meshes of the
 /// models that use others when `whole`. `vertices` counts the vertices of every mesh
-/// made, against [`Limits::max_vertices`]. With `chunks`, the chunks of `chunk=` terrains
-/// are built too, and their vertices counted.
+/// made, against [`Limits::max_vertices`]. With `chunks`, for a glb export, the chunks
+/// of `chunk=` terrains and the meshes of pivoted shape parts (with the rest of their
+/// model's own mesh) are built too, and their vertices counted.
 pub(crate) fn build(
     doc: &Document,
     roots: &[Entry],
@@ -136,7 +137,7 @@ pub(crate) fn build(
             }
         }
         if let Source::Shapes(m) = doc.source(e) {
-            if !m.pivots.is_empty() {
+            if chunks && !m.pivots.is_empty() {
                 let pivoted: Vec<usize> = m.pivots.iter().map(|p| p.shape).collect();
                 let rest = ShapeModel {
                     shapes: (0..m.shapes.len())

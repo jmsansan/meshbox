@@ -259,3 +259,74 @@ fn the_preview_marks_pivots_when_asked() {
     };
     assert!(magenta(&marked) && !magenta(&plain));
 }
+
+#[test]
+fn nodes_composed_cover_the_merged_mesh_with_units_turns_and_mirrors() {
+    let d = doc("\
+palette p
+  w #6b4423
+  k #3b2417
+model knob palette=p unit=0.25 origin=1,0,1
+  box size=2x2x2 key=w
+  part cap box size=2x1x1 at=0,2,0 key=k pivot=1,0,1
+model door palette=p unit=0.5 origin=2,0,0
+  box size=4x1x6 key=w
+  part handle use=knob at=3,3,1 rotate=0,90,0 pivot=0,0,0
+  part sign box size=2x1x1 at=1,4,1 key=k rotate=0,0,90 scale=1,2,1 pivot=0,1,0
+  mirror x part=handle as=handle2
+model hall palette=p unit=0.0625 origin=0,0,0
+  part front use=door at=10,0,0 rotate=0,90,0 pivot=1,0,0
+  part back use=door at=-10,0,0 scale=2
+");
+    for model in ["knob", "door", "hall"] {
+        let list = nodes(&d, model);
+        let json = glb_json(&d.glb(model).unwrap());
+        let gltf_nodes = json.get("nodes");
+        let mut world: Vec<[f32; 16]> = Vec::new();
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for (i, n) in list.iter().enumerate() {
+            let local = n.matrix.unwrap_or(turn_x(0));
+            let w = match n.parent {
+                Some(p) => mul(&world[p], &local),
+                None => local,
+            };
+            world.push(w);
+            let g = gltf_nodes.at(i);
+            if g.get("mesh").is_null() {
+                continue;
+            }
+            let mesh = json.get("meshes").at(g.get("mesh").usize());
+            let primitives = mesh.get("primitives");
+            for k in 0..primitives.len() {
+                let position = primitives.at(k).get("attributes").get("POSITION");
+                let a = json.get("accessors").at(position.usize());
+                let lo: Vec<f32> = (0..3).map(|j| a.get("min").at(j).num() as f32).collect();
+                let hi: Vec<f32> = (0..3).map(|j| a.get("max").at(j).num() as f32).collect();
+                for c in 0..8 {
+                    let corner = [0, 1, 2].map(|j| if c >> j & 1 == 0 { lo[j] } else { hi[j] });
+                    let p = apply(&w, corner);
+                    for j in 0..3 {
+                        min[j] = min[j].min(p[j]);
+                        max[j] = max[j].max(p[j]);
+                    }
+                }
+            }
+        }
+        let merged = d.mesh(model).unwrap().bounds().unwrap();
+        assert!(
+            close(min, merged.min),
+            "{model}: {min:?} vs {:?}",
+            merged.min
+        );
+        assert!(
+            close(max, merged.max),
+            "{model}: {max:?} vs {:?}",
+            merged.max
+        );
+    }
+    // The hall reaches the knob's cap through two pivoted uses.
+    let list = nodes(&d, "hall");
+    let (_, cap) = find(&list, "hall/front/handle/cap");
+    assert_eq!(cap.pivot, Some([1.0, 2.0, 1.0]));
+    assert!(find(&list, "hall/back/handle2:rest").1.pivot.is_none());
+}
