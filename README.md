@@ -23,18 +23,20 @@ for `wasm32-unknown-unknown`.
 
 ![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest, a chest with a hinged lid, a windmill, a meadow, an oak, a shrub and a boulder, each from the front, the right, the top and a 3/4 view, then the meadow with its forest of oaks, shrubs and boulders, then strips of the chest opening and the windmill turning](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): props for a small forest game, the ground they stand on and
-its forest, as `meshbox render` draws them. Three are voxels; the well and the cottage are made of
-primitives, the cottage's second window a mirrored copy of its first; the fence is a
-grid stood up and the barrel a grid turned on a lathe; the frosty chest is the chest
-recolored into a palette derived from the first. The meadow is a 64 by 64 terrain:
-seeded noise hills, a plot flattened for the cottage, a sand path up to it, a pond
-in a hollow, dithered borders between its keys, and a glb in 16-cell chunks with
-its heights for a physics engine. The oak, the shrub and the boulder are grown from
-seeds, and a scatter places four oak variants, three shrub variants and turned,
+The [showcase](examples/showcase.meshbox): props for a small forest game, the ground
+they stand on and its forest, as `meshbox render` draws them. Three are voxels,
+with ambient occlusion baked into their corners; the well and the cottage are made
+of primitives, the cottage's two windows lit by an emissive key, the second a
+mirrored copy of the first; the fence is a grid stood up and the barrel a grid
+turned on a lathe; the frosty chest is the chest recolored into a palette derived
+from the first. The meadow is a 64 by 64 terrain: seeded noise hills, a plot
+flattened for the cottage, a sand path up to it, a pond in a hollow, dithered
+borders between its keys, and a glb in 16-cell chunks with its heights for a
+physics engine. The oak, the shrub and the boulder are grown from seeds, the oak's
+leaves crossed cards cut out with gaps and weighted for the wind, the shrub swaying
+a little, and a scatter places four oak variants, three shrub variants and turned,
 scaled boulders over the meadow, off the path and out of the pond: the row after the
-models is
-that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once. A
+models is that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once. A
 chest of primitives swings its lid open on a pivot at its back edge, and a windmill's sails
 turn on theirs: two clips, exported as glTF animations, drawn in the last two rows as
 strips of frames.
@@ -73,7 +75,8 @@ cargo add meshbox             # the library
 cargo install meshbox         # the `meshbox` command
 ```
 
-meshbox needs Rust 1.85 or later.
+meshbox needs Rust 1.85 or later. Its public API is reviewed for 1.0 in
+[docs/api-review-0.6.md](docs/api-review-0.6.md).
 
 ## Example
 
@@ -951,10 +954,12 @@ imports (or 256, whichever is less).
   the model's origin and, when the model has faces, the palette texture embedded as
   PNG with nearest filtering and clamped edges, an opaque material for opaque keys and
   a blended one for translucent keys (or one for each distinct
-  [material](#materials) of their keys), and an animation for each clip of the model. The
+  [material](#materials) of their keys), the custom attributes `_AO` and `_WIND`
+  when the model has them, and an animation for each clip of the model. The
   showcase's files pass
-  the Khronos glTF Validator with no errors or warnings, and Diamon's `gltf` feature
-  imports them.
+  the Khronos glTF Validator with no errors or warnings. Diamon's `gltf` feature
+  imports those without `_AO` or `_WIND`; custom attributes, though valid glTF,
+  need the Rust `gltf` crate's `extras` feature, which Diamon does not enable yet.
 - **Preview sheets.** `Document::preview` draws each model from the front, the right,
   the top and a 3/4 view from the front right, with its name and size above, using a
   fixed-point software rasterizer: the same pixels on every platform. After the

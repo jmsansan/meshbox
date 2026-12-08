@@ -13,9 +13,15 @@ palette props
   s #f2e8d0   ; spots and stem
   S #d2c2a0   ; stem, shaded
   G #4f8a3a   ; grass
+  y #ffd27a   ; lamplight
 
-; A toadstool: a stem in a tuft of grass, and a domed cap with pale spots.
-voxels mushroom 7x7x8 palette=props
+; Lamplight glows: an emissive key, bright in the glb and unshaded in the preview.
+material props
+  y emissive=2
+
+; A toadstool: a stem in a tuft of grass, and a domed cap with pale spots. The voxel
+; props bake ambient occlusion into their corners (ao=on).
+voxels mushroom 7x7x8 palette=props ao=on
   level 0
     .......
     ...G...
@@ -82,7 +88,7 @@ voxels mushroom 7x7x8 palette=props
     .......
 
 ; A treasure chest: a wooden box with iron bands, a gold lock and a rounded lid.
-voxels chest 8x6x6 palette=props
+voxels chest 8x6x6 palette=props ao=on
   level 0
     kkkkkkkk
     kkkkkkkk
@@ -127,7 +133,7 @@ voxels chest 8x6x6 palette=props
     ........
 
 ; A fence post with bevelled corners and a pointed cap.
-voxels fence_post 3x3x10 palette=props
+voxels fence_post 3x3x10 palette=props ao=on
   level 0
     kwk
     www
@@ -208,13 +214,13 @@ grid barrel_profile 6x9 palette=props
 
 model barrel = grid:barrel_profile:lathe(12)
 
-; A cottage made of primitives: walls, a gable roof, a door, two windows (one a
+; A cottage made of primitives: walls, a gable roof, a door, two lit windows (one a
 ; mirrored copy of the other) and a chimney.
 model cottage palette=props
   part walls   box size=16x12x10 at=-8,0,-6 key=s top=k
   part roof    prism size=18x14x6 at=-9,10,-7 key=r sides=k
   part door    box size=4x1x7 at=-2,0,6 key=w top=k
-  part window  box size=3x1x3 at=-6.5,4,6 key=M
+  part window  box size=3x1x3 at=-6.5,4,6 key=y
   mirror x part=window as=window_right
   part chimney box size=2x2x5 at=3,12,-3 key=m top=k
 
@@ -275,18 +281,27 @@ palette forest
   l #2f5e2a   ; leaves, shaded
   L #4f8a3a   ; leaves
   h #7fb24e   ; leaves, lit
+  c #7fb24e60 ; leaves, lit, mostly air: the gaps in the oak's leaf cards
   r #c8463c   ; flowers
   y #e8c23a   ; flowers
   m #3e4450   ; stone, shaded
   n #5c6370   ; stone
   N #8f97a3   ; stone, lit
 
-tree oak palette=forest seed=12
+; Leaf cards cut out: a key under half alpha is a hole, the rest opaque.
+material forest
+  l cutout double_sided
+  L cutout double_sided
+  c cutout double_sided
+
+; The oak's leaves are crossed cards with gaps that sway in the wind, its crown's
+; top the most; the shrub sways a little, and both bake ambient occlusion.
+tree oak palette=forest seed=12 ao=on
   trunk   height=36 radius=3 taper=0.6 key=t segments=6
   branch  levels=2 count=3 angle=35 length=0.6 jitter=20 key=T
-  leaves  style=blob size=12 keys=l,L,h dither=bayer4
+  leaves  style=cards size=12 keys=l,L,c dither=bayer4 wind=0.6
 
-bush shrub palette=forest seed=5 size=12x9x12 keys=l,L,h flowers=r,y density=8 dither=bayer2
+bush shrub palette=forest seed=5 size=12x9x12 keys=l,L,h flowers=r,y density=8 dither=bayer2 ao=on wind=0.3
 rock boulder palette=forest seed=3 size=14x9x12 roughness=40 keys=m,n,N
 
 ; The forest over the meadow, as instances: oaks on the gentle ground, shrubs near
