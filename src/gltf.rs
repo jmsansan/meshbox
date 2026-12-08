@@ -6,10 +6,12 @@
 //! however many nodes share it. One opaque material samples the palette
 //! texture, embedded as PNG, with nearest filtering and clamped edges; translucent
 //! keys use a second material with `alphaMode: BLEND`. Nothing depends on the time
-//! or the platform, so the same document gives the same bytes.
+//! or the platform, so the same document gives the same bytes. A model's clips are
+//! animations of its pivot nodes, keyed in seconds, their ticks a second in `extras`.
 
 use std::fmt::Write as _;
 
+use crate::clip::Channel;
 use crate::json::quote;
 use crate::mesh::Mesh;
 use crate::scatter::Instance;
@@ -39,6 +41,16 @@ pub(crate) struct Node<'a> {
     pub trs: Option<Instance>,
     /// Instances of its mesh, written with `EXT_mesh_gpu_instancing`.
     pub instances: Option<&'a [Instance]>,
+}
+
+/// A clip as a glTF animation (#33): its name, whether it loops and its ticks a
+/// second, kept in `extras`, and its channels, each with the index of its node among
+/// the nodes written.
+pub(crate) struct Animation<'a> {
+    pub name: &'a str,
+    pub looping: bool,
+    pub tick_rate: u32,
+    pub channels: Vec<Channel>,
 }
 
 /// The shortest decimal that reads back as `v`, as JSON takes it.
@@ -112,7 +124,7 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
         })
         .collect();
     let roots: Vec<usize> = (0..nodes.len()).collect();
-    glb_tree(parts, &nodes, &roots, png)
+    glb_tree(parts, &nodes, &roots, png, &[])
 }
 
 /// Writes `parts`, the tree of `nodes` whose scene roots are `roots`, and the palette
@@ -122,6 +134,7 @@ pub(crate) fn glb_tree(
     tree: &[Node],
     roots: &[usize],
     png: Option<&[u8]>,
+    animations: &[Animation],
 ) -> Result<Vec<u8>> {
     let mut w = Writer {
         bin: Vec::new(),
@@ -291,6 +304,53 @@ pub(crate) fn glb_tree(
             ",\"materials\":[{}],\"textures\":[{{\"sampler\":0,\"source\":0}}],\"images\":[{{\"bufferView\":{image_view},\"mimeType\":\"image/png\"}}],\"samplers\":[{{\"magFilter\":{NEAREST},\"minFilter\":{NEAREST},\"wrapS\":{CLAMP_TO_EDGE},\"wrapT\":{CLAMP_TO_EDGE}}}]",
             materials.join(",")
         );
+    }
+    if !animations.is_empty() {
+        let mut list = Vec::with_capacity(animations.len());
+        for a in animations {
+            let mut channels = Vec::with_capacity(a.channels.len());
+            let mut samplers = Vec::with_capacity(a.channels.len());
+            for (i, c) in a.channels.iter().enumerate() {
+                let bytes =
+                    |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
+                let (min, max) = c
+                    .times
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &t| {
+                        (lo.min(t), hi.max(t))
+                    });
+                let tv = w.view(&bytes(&c.times), None);
+                let input = w.accessor(
+                    tv,
+                    FLOAT,
+                    c.times.len(),
+                    "SCALAR",
+                    &format!(",\"min\":[{}],\"max\":[{}]", number(min), number(max)),
+                );
+                let vv = w.view(&bytes(&c.values), None);
+                let kind = if c.path == "rotation" { "VEC4" } else { "VEC3" };
+                let output = w.accessor(vv, FLOAT, c.times.len(), kind, "");
+                samplers.push(format!(
+                    "{{\"input\":{input},\"output\":{output},\"interpolation\":\"{}\"}}",
+                    if c.step { "STEP" } else { "LINEAR" }
+                ));
+                channels.push(format!(
+                    "{{\"sampler\":{i},\"target\":{{\"node\":{},\"path\":\"{}\"}}}}",
+                    c.node, c.path
+                ));
+            }
+            list.push(format!(
+                "{{\"name\":{},\"channels\":[{}],\"samplers\":[{}],\"extras\":{{\"loop\":{},\"tick_rate\":{}}}}}",
+                quote(a.name),
+                channels.join(","),
+                samplers.join(","),
+                a.looping,
+                a.tick_rate
+            ));
+        }
+        let _ = write!(json, ",\"animations\":[{}]", list.join(","));
+    }
+    if !w.views.is_empty() {
         let _ = write!(
             json,
             ",\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]",

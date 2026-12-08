@@ -311,6 +311,55 @@ shape parts of a model come before its parts that use models. `meshbox render
 --pivots` (or `PreviewOptions::pivots`) marks every pivot with a small cross in the
 preview.
 
+#### Clips
+
+```meshbox
+palette wood
+  w #94643a
+  k #3b2417
+
+model chest_lid palette=wood unit=0.0625 origin=0,0,0
+  box size=10x10x2 at=-5,0,-5 key=w
+
+model chest palette=wood unit=0.0625 origin=0,0,0
+  part base  box size=10x10x6 at=-5,0,-5 key=k
+  part lid   use=chest_lid at=0,6,0 pivot=0,0,-5
+  part latch box size=2x1x2 at=-1,4,5 key=w pivot=1,2,0
+
+clip chest_open model=chest once tick_rate=60
+  lid rotate_x 0:0 12:-100 16:-95 ease=linear
+  latch move 0:0,0,0 6:0,0,1 ease=linear
+
+clip latch_spin model=chest loop
+  latch rotate_z 0:0 120:360 ease=linear
+```
+
+`clip NAME model=MODEL [once|loop] [tick_rate=60]` animates a model's pivoted parts,
+counted in ticks as spritebox counts frames and Diamon its fixed tick. Each line under
+it is a track: a part's path under the model (`lid`, or `lid/knob` for a part of the
+model it uses), what it animates, then `TICK:VALUE` keys in order of their ticks, then
+`ease=step` (the default: each key holds until the next) or `ease=linear`.
+`rotate_x`, `rotate_y` and `rotate_z` take degrees, about the part's pivot; a part
+turns about X, then Y, then Z. `move` takes an offset `x,y,z` from the pivot in the
+model's units, and `scale` a number or `x,y,z`. Before its first key a track holds
+that key's value, and after its last the last's. A clip's length is its last key's
+tick: a `once` clip (the default) then stays there; a `loop` clip starts again, so its
+length shows tick 0. Only parts with `pivot=` animate (a part without one keeps a
+matrix, which glTF does not animate); an unknown part, or keys out of order, is an
+error at its place.
+
+`Document::sample(clip, tick)` gives each animated node's local transform at a tick,
+`translation` in meters, `rotation` a unit quaternion and `scale`, by the glb node's
+name, for a game that animates the model itself. The glb of the model has an
+animation per clip, keyed in seconds (`tick / tick_rate`) with `STEP` or `LINEAR`
+samplers, its `loop` and `tick_rate` in `extras`. Its quaternions are `sample`'s at
+each key, from the crate's own trigonometry at a thousandth of a degree, so they are
+the same on every platform. A linear turn is keyed at least every 90 degrees, so that
+glTF's spherical interpolation follows the clip, and every tick when a node turns
+about more than one axis at once or mixes stepped and linear turns. A turn faster than
+90 degrees a tick is an error, and a document's clips make at most 1,048,576 keys
+together.
+
 ### Derived models
 
 ```meshbox
@@ -783,7 +832,8 @@ imports (or 256, whichever is less).
   `Export::glb_files()` for a file per model. Each file has one scene with one node at
   the model's origin and, when the model has faces, the palette texture embedded as
   PNG with nearest filtering and clamped edges, an opaque material for opaque keys and
-  a blended one for translucent keys. The showcase's files pass
+  a blended one for translucent keys, and an animation for each clip of the model. The
+  showcase's files pass
   the Khronos glTF Validator with no errors or warnings, and Diamon's `gltf` feature
   imports them.
 - **Preview sheets.** `Document::preview` draws each model from the front, the right,

@@ -1,3 +1,4 @@
+use crate::clip::{Clip, Pose};
 use crate::generate::Generated;
 use crate::mesh::Mesh;
 use crate::model::{self, Built, MeshPart};
@@ -36,6 +37,8 @@ pub struct Document {
     pub(crate) order: Vec<Entry>,
     /// The scatters, in definition order.
     pub(crate) scatters: Vec<Scatter>,
+    /// The keyframe clips (#33), in definition order.
+    pub(crate) clips: Vec<Clip>,
 }
 
 /// A model of a document by kind and index.
@@ -179,6 +182,39 @@ impl Document {
         self.scatters.iter().find(|s| s.name == name)
     }
 
+    /// The keyframe clips (#33), in definition order.
+    pub fn clips(&self) -> &[Clip] {
+        &self.clips
+    }
+
+    /// The clip named `name`.
+    pub fn clip(&self, name: &str) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.name == name)
+    }
+
+    /// The local transform of each node that the clip named `clip` animates, `tick`
+    /// ticks from its start (see [`Clip::sample`]): what its glb's animation shows at
+    /// that time, for a game that animates the model's nodes itself.
+    ///
+    /// ```
+    /// let document = meshbox::Document::parse(
+    ///     "palette p\n  w #8a5a2b\nmodel chest palette=p unit=1\n  \
+    ///      part base box size=4x3x2 at=0,0,0 key=w\n  \
+    ///      part lid box size=4x3x1 at=0,2,0 key=w pivot=0,0,3\n\
+    ///      clip open model=chest once\n  lid rotate_x 0:0 12:-90 ease=linear\n",
+    /// )?;
+    /// let poses = document.sample("open", 12)?;
+    /// assert_eq!(poses[0].node, "chest/lid");
+    /// let half = std::f32::consts::FRAC_1_SQRT_2;
+    /// assert!((poses[0].rotation[0] + half).abs() < 1e-6);
+    /// # Ok::<(), meshbox::Error>(())
+    /// ```
+    pub fn sample(&self, clip: &str, tick: u64) -> Result<Vec<Pose>> {
+        self.clip(clip)
+            .map(|c| c.sample(tick))
+            .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown clip `{clip}`")))
+    }
+
     /// The scatter named `name` as binary glTF, within the default [`Limits`]: see
     /// [`Document::scatter_glb_with`].
     pub fn scatter_glb(&self, name: &str) -> Result<Vec<u8>> {
@@ -283,7 +319,7 @@ impl Document {
                 }
             }
         }
-        gltf::glb_tree(&parts, &nodes, &[0], png.as_deref())
+        gltf::glb_tree(&parts, &nodes, &[0], png.as_deref(), &[])
     }
 
     /// The variants of the generated model named `name`, within the default
@@ -366,6 +402,7 @@ impl Document {
         }
         Ok(Document {
             scatters: Vec::new(),
+            clips: Vec::new(),
             palettes: self.palettes.clone(),
             order,
             models,
@@ -484,6 +521,7 @@ impl Document {
             graph,
             built,
             png,
+            clips: self.clips.clone(),
         })
     }
 
@@ -739,6 +777,8 @@ pub struct Export {
     graph: model::Graph,
     built: Built,
     png: Option<Vec<u8>>,
+    /// The document's clips, each written into the glb of its model.
+    clips: Vec<Clip>,
 }
 
 impl Export {
@@ -880,7 +920,7 @@ impl Export {
                 trs: None,
                 instances: None,
             }));
-            return gltf::glb_tree(&parts, &nodes, &[0], png);
+            return gltf::glb_tree(&parts, &nodes, &[0], png, &[]);
         }
         let Some(tree) = model::tree(&self.graph, *e) else {
             let mesh = self.built.whole(*e);
@@ -916,7 +956,34 @@ impl Export {
                 instances: None,
             })
             .collect();
-        gltf::glb_tree(&parts, &nodes, &[0], png)
+        // The clips of the model, each an animation of the nodes it names.
+        let animations: Vec<gltf::Animation> = self
+            .clips
+            .iter()
+            .filter(|c| c.model == *name)
+            .map(|c| {
+                let index: Vec<Option<usize>> = c
+                    .nodes
+                    .iter()
+                    .map(|cn| tree.nodes.iter().position(|n| n.name == cn.name))
+                    .collect();
+                gltf::Animation {
+                    name: &c.name,
+                    looping: c.looping,
+                    tick_rate: c.tick_rate,
+                    channels: c
+                        .channels()
+                        .into_iter()
+                        .filter_map(|mut ch| {
+                            // Each clip node is a pivot node of the tree, found by path.
+                            ch.node = index[ch.node]?;
+                            Some(ch)
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        gltf::glb_tree(&parts, &nodes, &[0], png, &animations)
     }
 }
 
