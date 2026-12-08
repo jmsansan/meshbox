@@ -154,6 +154,8 @@ pub(crate) struct Shape {
     /// For smooth normals, the crease in whole degrees: faces of one key that meet at
     /// a smaller angle share their normals at their common corners. `None` for flat.
     pub smooth: Option<u32>,
+    /// `wind=` (#36): the weight at the top of the shape, 0 at its bottom.
+    pub wind: Option<f32>,
 }
 
 /// A part moved from where it is written: a point `p` of it goes to
@@ -737,6 +739,9 @@ struct Polygon {
     normals: Vec<[f32; 3]>,
     key: u16,
     translucent: bool,
+    /// The shape's wind (#36): its weight, and the lowest and highest heights of its
+    /// faces' corners, in units.
+    wind: Option<(f32, f32, f32)>,
 }
 
 /// Which limit [`polygons`] stopped at.
@@ -863,6 +868,12 @@ fn polygons(
             let normal = normalize(cross);
             kept.push((f.corners, normal, key));
         }
+        let wind = shape.wind.map(|weight| {
+            let heights = kept.iter().flat_map(|(c, _, _)| c.iter().map(|p| p[1]));
+            let low = heights.clone().fold(f32::INFINITY, f32::min);
+            let high = heights.fold(f32::NEG_INFINITY, f32::max);
+            (weight, low, high)
+        });
         let corner_normals = match shape.smooth {
             Some(crease) => smoothed(&kept, crease),
             None => kept.iter().map(|(c, n, _)| vec![*n; c.len()]).collect(),
@@ -875,6 +886,7 @@ fn polygons(
                 normals,
                 key,
                 translucent: !c.is_opaque(),
+                wind,
             };
             if c.is_opaque() {
                 opaque.push(entry);
@@ -966,12 +978,14 @@ pub(crate) fn mesh(
         })
         .collect();
     let mut mesh = Mesh::default();
+    let any_wind = polygons.iter().any(|p| p.wind.is_some());
     let mut translucent_start = None;
     for Polygon {
         corners,
         normals,
         key,
         translucent,
+        wind,
         ..
     } in &polygons
     {
@@ -983,6 +997,12 @@ pub(crate) fn mesh(
             mesh.positions.push(position(c, model.origin, model.unit));
             mesh.normals.push(n);
             mesh.uvs.push(uvs[*key as usize]);
+            if any_wind {
+                mesh.wind.push(match *wind {
+                    Some((weight, low, high)) if high > low => weight * (c[1] - low) / (high - low),
+                    _ => 0.0,
+                });
+            }
         }
         for i in 1..corners.len() as u32 - 1 {
             let t = [base, base + i, base + i + 1];

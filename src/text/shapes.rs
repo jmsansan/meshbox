@@ -83,6 +83,8 @@ pub(crate) struct ShapeDef<'a> {
     pub smooth: Option<bool>,
     /// `crease=` in degrees, and its value's token.
     pub crease: Option<(u32, Token<'a>)>,
+    /// `wind=` (#36).
+    pub wind: Option<f32>,
 }
 
 /// The default crease of smooth normals, in degrees.
@@ -742,6 +744,7 @@ fn shape<'a>(
         }
     }
     let smooth = options.take("normals").map(normals).transpose()?;
+    let wind = options.take("wind").map(super::wind_option).transpose()?;
     let creased = options
         .take("crease")
         .map(|t| crease(t).map(|c| (c, t)))
@@ -754,7 +757,7 @@ fn shape<'a>(
             _ => "`radius=`, `height=`, `segments=`, ",
         }
         .to_owned();
-        allowed.push_str("`at=`, `rotate=`, `scale=`, `key=`, `normals=`, `crease=`");
+        allowed.push_str("`at=`, `rotate=`, `scale=`, `key=`, `normals=`, `crease=`, `wind=`");
         for g in groups {
             allowed.push_str(&format!(", `{}=`", g.name()));
         }
@@ -782,6 +785,7 @@ fn shape<'a>(
         keys,
         smooth,
         crease: creased,
+        wind,
     })
 }
 
@@ -1210,6 +1214,7 @@ impl<'a> Parser<'a, '_> {
                             .smooth
                             .unwrap_or(def.smooth)
                             .then(|| shape.crease.map_or(def.crease, |(c, _)| c)),
+                        wind: shape.wind,
                     });
                     shape_lines.push(line);
                     shape_pivots.push(

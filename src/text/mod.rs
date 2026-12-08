@@ -21,7 +21,7 @@ use crate::error::Errors;
 use crate::generate::tree::TooLarge;
 use crate::generate::{Generated, Spec};
 use crate::palette::Palette;
-use crate::voxel::VoxelModel;
+use crate::voxel::{VoxelModel, VoxelWind};
 use crate::{Color, Error, ErrorCode, Limits, Position};
 use lex::{Node, Token};
 
@@ -195,6 +195,38 @@ struct ModelDef<'a> {
     body_ok: bool,
     /// For a `tree` or a `bush`, its parameters: the model is grown rather than written.
     generator: Option<tree::GenDef<'a>>,
+    /// `ao=on` (#36).
+    ao: bool,
+}
+
+/// `ao=on` or `ao=off` (#36).
+pub(super) fn ao_option(token: Token) -> Parsed<bool> {
+    match token.text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(token.error(
+            ErrorCode::InvalidArgument,
+            format!("Ambient occlusion is `ao=on` or `ao=off`, not `{other}`"),
+        )),
+    }
+}
+
+/// The strongest wind weight, `wind=` (#36).
+pub(super) const MAX_WIND: f32 = 100.0;
+
+/// `wind=WEIGHT` (#36): 0 to [`MAX_WIND`].
+pub(super) fn wind_option(token: Token) -> Parsed<f32> {
+    match decimal(token.text) {
+        Some(v) if (0.0..=MAX_WIND).contains(&v) => Ok(v + 0.0),
+        Some(_) => Err(token.error(
+            ErrorCode::InvalidArgument,
+            format!("A wind weight is 0 to {MAX_WIND}, not `{}`", token.text),
+        )),
+        None => Err(token.error(
+            ErrorCode::Syntax,
+            format!("Expected a number such as `0.5`, not `{}`", token.text),
+        )),
+    }
 }
 
 struct Parser<'a, 'l> {
@@ -754,7 +786,8 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    /// `voxels NAME WxDxH palette=P [origin=x,y,z] [unit=U]` with `level N` blocks.
+    /// `voxels NAME WxDxH palette=P [origin=x,y,z] [unit=U] [ao=on|off]` with `level N`
+    /// blocks.
     fn voxels(&mut self, node: &Node<'a>) -> Parsed<()> {
         let mut header = Header::new(node, "voxel model")?;
         let name = header.name;
@@ -814,15 +847,17 @@ impl<'a> Parser<'a, '_> {
                 Ok(u)
             })
             .transpose();
-        let rest = header.finish("voxel model", "`palette=`, `origin=` or `unit=`");
+        let ao = header.option("ao").map(ao_option).transpose();
+        let rest = header.finish("voxel model", "`palette=`, `origin=`, `unit=` or `ao=`");
         let first = first_error([
             palette_name.as_ref().err(),
             origin.as_ref().err(),
             unit.as_ref().err(),
+            ao.as_ref().err(),
             rest.as_ref().err(),
         ]);
-        let (Ok(palette), Ok(origin), Ok(unit), Ok(())) =
-            (palette_name, origin, unit, first.clone())
+        let (Ok(palette), Ok(origin), Ok(unit), Ok(ao), Ok(())) =
+            (palette_name, origin, unit, ao, first.clone())
         else {
             return Err(first
                 .err()
@@ -938,6 +973,7 @@ impl<'a> Parser<'a, '_> {
             levels,
             body_ok: self.errors.found() == found,
             generator: None,
+            ao: ao.unwrap_or(false),
         });
         self.order.push(Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -1081,8 +1117,17 @@ impl<'a> Parser<'a, '_> {
                         }
                     }
                 };
+                let wind;
                 let (seed, spec) = match g {
                     tree::GenDef::Tree(t) => {
+                        wind = t.wind.map(|weight| VoxelWind {
+                            weight,
+                            keys: t
+                                .leaf_keys
+                                .iter()
+                                .filter_map(|k| k.text.chars().next())
+                                .collect(),
+                        });
                         let mut spec = t.spec.clone();
                         spec.trunk_key = t.trunk_key.map_or(0, &mut look);
                         spec.branch_key = match t.branch_key {
@@ -1095,6 +1140,15 @@ impl<'a> Parser<'a, '_> {
                         (t.seed, Spec::Tree(spec))
                     }
                     tree::GenDef::Bush(b) => {
+                        wind = b.wind.map(|weight| VoxelWind {
+                            weight,
+                            keys: b
+                                .keys
+                                .iter()
+                                .chain(&b.flowers)
+                                .filter_map(|k| k.text.chars().next())
+                                .collect(),
+                        });
                         let mut spec = b.spec.clone();
                         spec.keys = b.keys.iter().map(|&k| look(k)).collect();
                         spec.flowers = b.flowers.iter().map(|&k| look(k)).collect();
@@ -1112,6 +1166,8 @@ impl<'a> Parser<'a, '_> {
                     palette: p,
                     unit: def.unit,
                     keys,
+                    ao: def.ao,
+                    wind,
                 };
                 let budget = self.limits.max_voxels.saturating_sub(self.voxels);
                 let side = self.limits.max_voxel_side.min(MAX_EXACT_SIDE);
@@ -1217,6 +1273,8 @@ impl<'a> Parser<'a, '_> {
                 unit: def.unit,
                 cells,
                 keys,
+                ao: def.ao,
+                wind: None,
             });
         }
         let grids = self.resolve_grids(&index, &kept, &written);
@@ -1252,6 +1310,8 @@ impl<'a> Parser<'a, '_> {
                 palette: m.palette,
                 unit: m.unit,
                 keys: m.keys.clone(),
+                ao: false,
+                wind: None,
             });
         }
         // In definition order.

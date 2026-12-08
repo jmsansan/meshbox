@@ -238,7 +238,9 @@ fn merge(
     };
     let mut bases = Vec::with_capacity(pieces.len());
     for (m, place) in &pieces {
-        bases.push(mesh.positions.len() as u32);
+        let before = mesh.positions.len();
+        mesh.extend_attributes(m, before, m.positions.len());
+        bases.push(before as u32);
         match place {
             None => {
                 mesh.positions.extend_from_slice(&m.positions);
@@ -566,6 +568,9 @@ pub(crate) struct Tri {
     pub color: Color,
     /// What of its key's material the preview shows (#35).
     pub look: Look,
+    /// The ambient occlusion level of each corner, 0 to 3 (#36): 3 but for a voxel
+    /// model with `ao=on`.
+    pub ao: [u8; 3],
 }
 
 /// How many triangles [`triangles`] gives for `root`, counted model by model without
@@ -630,6 +635,7 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
                         normal: u.transform.apply_normal(t.normal),
                         color: t.color,
                         look: t.look,
+                        ao: t.ao,
                     }
                 };
                 let (co, cc) = &memo[&u.model];
@@ -671,12 +677,13 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
                     let mut normal = [0.0; 3];
                     normal[q.axis] = if q.positive { 1.0 } else { -1.0 };
                     let v = q.corners.map(|c| c.map(|v| v as f32));
-                    for corners in [[v[0], v[1], v[2]], [v[0], v[2], v[3]]] {
+                    for t in q.triangles() {
                         out.push(Tri {
-                            corners,
+                            corners: t.map(|k| v[k]),
                             normal,
                             color,
                             look,
+                            ao: t.map(|k| q.ao[k]),
                         });
                     }
                 }
@@ -701,6 +708,7 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
                             normal: t.normal,
                             color,
                             look: palette.look(key),
+                            ao: [3; 3],
                         }
                     })
                     .collect()
@@ -905,6 +913,7 @@ impl Posed {
             normal,
             color: t.color,
             look: t.look,
+            ao: t.ao,
         }
     }
 }
@@ -962,6 +971,7 @@ fn walk_posed(
                     normal: t.normal,
                     color: color(t.key),
                     look: palette.look(part.keys[t.key as usize]),
+                    ao: [3; 3],
                 })
                 .collect()
         };
@@ -1020,6 +1030,7 @@ fn walk_posed(
                 normal: u.transform.apply_normal(t.normal),
                 color: t.color,
                 look: t.look,
+                ao: t.ao,
             };
             match &posed {
                 Some(p) => p.apply(&placed),

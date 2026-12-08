@@ -36,14 +36,21 @@ fn top_left(a: Vertex, b: Vertex) -> bool {
     (dy == 0 && dx > 0) || dy < 0
 }
 
-/// The pixel centers `(px, py, depth)` a triangle covers, in row order.
-fn cover(v: [Vertex; 3], width: i64, height: i64, mut visit: impl FnMut(i64, i64, i64)) {
+/// The pixel centers `(px, py, depth)` a triangle covers, in row order, each with its
+/// barycentric weights of the three vertices as given, out of the last argument.
+fn cover(
+    v: [Vertex; 3],
+    width: i64,
+    height: i64,
+    mut visit: impl FnMut(i64, i64, i64, [i128; 3], i128),
+) {
     let mut v = v;
     let area = edge(v[0], v[1], v[2][0], v[2][1]);
     if area == 0 {
         return;
     }
-    if area < 0 {
+    let swapped = area < 0;
+    if swapped {
         v.swap(1, 2);
     }
     let area = area.abs();
@@ -97,7 +104,10 @@ fn cover(v: [Vertex; 3], width: i64, height: i64, mut visit: impl FnMut(i64, i64
                     + weights[2] * v[2][2] as i128)
                     << 16)
                     .div_euclid(area) as i64;
-                visit(px, py, z);
+                if swapped {
+                    weights.swap(1, 2);
+                }
+                visit(px, py, z, weights, area);
             }
         }
     }
@@ -129,15 +139,17 @@ impl Canvas {
         Some(Self { image, depth })
     }
 
-    /// Draws an opaque triangle where it is nearer than what is drawn.
-    pub fn opaque(&mut self, v: [Vertex; 3], color: Color) {
+    /// Draws an opaque triangle where it is nearer than what is drawn, its color
+    /// scaled at each pixel by `shade`, given in 1/256 at each vertex and
+    /// interpolated in integers (#36).
+    pub fn opaque(&mut self, v: [Vertex; 3], color: Color, shade: [u16; 3]) {
         let (w, h) = (self.image.width() as i64, self.image.height() as i64);
         let (depth, image) = (&mut self.depth, &mut self.image);
-        cover(v, w, h, |px, py, z| {
+        cover(v, w, h, |px, py, z, weights, area| {
             let i = (py * w + px) as usize;
             if z > depth[i] {
                 depth[i] = z;
-                image.set_pixel(px as u32, py as u32, color);
+                image.set_pixel(px as u32, py as u32, shaded(color, shade, weights, area));
             }
         });
     }
@@ -150,18 +162,19 @@ impl Canvas {
         &self,
         v: [Vertex; 3],
         color: Color,
+        shade: [u16; 3],
         out: &mut Vec<Fragment>,
         max: usize,
     ) -> bool {
         let (w, h) = (self.image.width() as i64, self.image.height() as i64);
         let mut room = true;
-        cover(v, w, h, |px, py, z| {
+        cover(v, w, h, |px, py, z, weights, area| {
             let i = (py * w + px) as usize;
             if room && z >= self.depth[i] {
                 if out.len() >= max {
                     room = false;
                 } else {
-                    out.push((i, z, color));
+                    out.push((i, z, shaded(color, shade, weights, area)));
                 }
             }
         });
@@ -178,6 +191,21 @@ impl Canvas {
             self.image.set_pixel(x, y, blend(under, color));
         }
     }
+}
+
+/// Full light: a shade that leaves a color as it is.
+pub(crate) const FULL: u16 = 256;
+
+/// `color` scaled by `shade` (in 1/256) interpolated by barycentric `weights` out of
+/// `area`, rounded to nearest; its alpha kept.
+fn shaded(color: Color, shade: [u16; 3], weights: [i128; 3], area: i128) -> Color {
+    if shade == [FULL; 3] {
+        return color;
+    }
+    let sum: i128 = (0..3).map(|k| weights[k] * i128::from(shade[k])).sum();
+    let factor = ((2 * sum + area).div_euclid(2 * area)) as u32;
+    let scale = |c: u8| ((c as u32 * factor + 128) >> 8).min(255) as u8;
+    Color::rgba(scale(color.r), scale(color.g), scale(color.b), color.a)
 }
 
 /// `over` drawn on `under` by `over`'s alpha, in integers.
@@ -222,10 +250,10 @@ mod tests {
         );
         let mut count = vec![0u8; 256];
         for t in [[a, b, c], [a, c, d]] {
-            cover(t, 16, 16, |x, y, _| count[(y * 16 + x) as usize] += 1);
+            cover(t, 16, 16, |x, y, _, _, _| count[(y * 16 + x) as usize] += 1);
         }
         assert!(count.iter().all(|&n| n == 1), "{count:?}");
-        canvas.opaque([a, b, c], Color::WHITE);
+        canvas.opaque([a, b, c], Color::WHITE, [FULL; 3]);
     }
 
     #[test]
@@ -234,7 +262,7 @@ mod tests {
         let s = SUBPIXEL;
         let t = [[0, 0, 0], [64 * s, 0, 1], [0, 64 * s, 0]];
         let mut row = Vec::new();
-        cover(t, 64, 64, |x, y, z| {
+        cover(t, 64, 64, |x, y, z, _, _| {
             if y == 0 {
                 row.push((x, z));
             }

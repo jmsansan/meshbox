@@ -926,6 +926,7 @@ pub(crate) fn triangles(
             normal: f.normal,
             color,
             look: palette.look(key),
+            ao: [3; 3],
         }
     };
     // Water is drawn as water, whatever its key's material, as in the glb.

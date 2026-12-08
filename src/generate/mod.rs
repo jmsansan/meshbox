@@ -6,7 +6,7 @@ pub(crate) mod bush;
 pub(crate) mod rock;
 pub(crate) mod tree;
 
-use crate::voxel::VoxelModel;
+use crate::voxel::{VoxelModel, VoxelWind};
 use bush::BushSpec;
 use tree::{Grown, TooLarge, TreeSpec};
 
@@ -23,6 +23,10 @@ pub struct Generated {
     pub(crate) palette: usize,
     pub(crate) unit: f32,
     pub(crate) keys: Vec<char>,
+    /// `ao=on` (#36).
+    pub(crate) ao: bool,
+    /// The wind of its leaves (#36).
+    pub(crate) wind: Option<VoxelWind>,
 }
 
 /// A grown voxel model and its tips, or why it could not be grown.
@@ -99,6 +103,8 @@ impl Generated {
                         unit: self.unit,
                         cells,
                         keys: self.keys.clone(),
+                        ao: self.ao,
+                        wind: self.wind.clone(),
                     },
                     tips,
                 )

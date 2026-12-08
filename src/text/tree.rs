@@ -22,6 +22,8 @@ pub(crate) struct TreeDef<'a> {
     pub branch_key: Option<Token<'a>>,
     /// Each leaf key, a token of one character.
     pub leaf_keys: Vec<Token<'a>>,
+    /// `leaves ... wind=` (#36).
+    pub wind: Option<f32>,
 }
 
 /// The tallest trunk, in voxels.
@@ -84,7 +86,8 @@ fn unknown(options: &Options, line: &str, allowed: &str) -> Parsed<()> {
 }
 
 impl<'a> Parser<'a, '_> {
-    /// `tree NAME palette=P [seed=] [unit=]` with `trunk`, `branch` and `leaves` lines.
+    /// `tree NAME palette=P [seed=] [unit=] [ao=on|off]` with `trunk`, `branch` and
+    /// `leaves` lines.
     pub(super) fn tree(&mut self, node: &Node<'a>) -> Parsed<()> {
         let mut header = Header::new(node, "tree")?;
         let name = header.name;
@@ -119,14 +122,16 @@ impl<'a> Parser<'a, '_> {
                 Ok(u)
             })
             .transpose();
-        let rest = header.finish("tree", "`palette=`, `seed=` or `unit=`");
+        let ao = header.option("ao").map(super::ao_option).transpose();
+        let rest = header.finish("tree", "`palette=`, `seed=`, `unit=` or `ao=`");
         first_error([
             palette.as_ref().err(),
             seed.as_ref().err(),
             unit.as_ref().err(),
+            ao.as_ref().err(),
             rest.as_ref().err(),
         ])?;
-        let (Ok(palette), Ok(seed), Ok(unit)) = (palette, seed, unit) else {
+        let (Ok(palette), Ok(seed), Ok(unit), Ok(ao)) = (palette, seed, unit, ao) else {
             return Err(name.error(ErrorCode::Syntax, "Malformed tree header"));
         };
         let found = self.errors.found();
@@ -147,6 +152,7 @@ impl<'a> Parser<'a, '_> {
         let mut trunk_key = None;
         let mut branch_key = None;
         let mut leaf_keys = Vec::new();
+        let mut wind = None;
         let mut seen: Vec<(&str, usize)> = Vec::new();
         for child in &node.children {
             let first = child.line.first();
@@ -161,7 +167,10 @@ impl<'a> Parser<'a, '_> {
             let result = match what {
                 "trunk" => trunk(child, &mut spec).map(|k| trunk_key = Some(k)),
                 "branch" => branch(child, &mut spec).map(|k| branch_key = k),
-                "leaves" => leaves(child, &mut spec).map(|k| leaf_keys = k),
+                "leaves" => leaves(child, &mut spec).map(|(k, w)| {
+                    leaf_keys = k;
+                    wind = w;
+                }),
                 other => Err(first.error(
                     ErrorCode::Syntax,
                     format!(
@@ -199,7 +208,9 @@ impl<'a> Parser<'a, '_> {
                 trunk_key,
                 branch_key,
                 leaf_keys,
+                wind,
             })),
+            ao: ao.unwrap_or(false),
         });
         self.order.push(super::Def::Voxels(self.models.len() - 1));
         Ok(())
@@ -282,8 +293,9 @@ fn branch<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Option<Token<'a>>>
     Ok(k)
 }
 
-/// `leaves [style=blob|cards] [size=S] keys=K,K,... [dither=none|bayer2|bayer4]`.
-fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Vec<Token<'a>>> {
+/// `leaves [style=blob|cards] [size=S] keys=K,K,... [dither=none|bayer2|bayer4]
+/// [wind=W]`: the keys, and the wind's weight.
+fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<(Vec<Token<'a>>, Option<f32>)> {
     no_children(node, "`leaves`")?;
     let mut options = Options::new(&node.line.tokens[1..])?;
     let style = match options.take("style") {
@@ -317,6 +329,7 @@ fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Vec<Token<'a>>> {
             }
         },
     };
+    let wind = options.take("wind").map(super::wind_option).transpose()?;
     let list = options.take("keys").ok_or_else(|| {
         node.line
             .first()
@@ -345,7 +358,7 @@ fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Vec<Token<'a>>> {
     unknown(
         &options,
         "leaves",
-        "`style=`, `size=`, `keys=` or `dither=`",
+        "`style=`, `size=`, `keys=`, `dither=` or `wind=`",
     )?;
     spec.leaves = Some(Leaves {
         style,
@@ -353,7 +366,7 @@ fn leaves<'a>(node: &Node<'a>, spec: &mut TreeSpec) -> Parsed<Vec<Token<'a>>> {
         keys: vec![0; keys.len()],
         dither,
     });
-    Ok(keys)
+    Ok((keys, wind))
 }
 
 /// A generator as written: a tree or a bush.
@@ -379,6 +392,8 @@ pub(crate) struct BushDef<'a> {
     pub spec: BushSpec,
     pub keys: Vec<Token<'a>>,
     pub flowers: Vec<Token<'a>>,
+    /// `wind=` (#36): every key of the bush sways.
+    pub wind: Option<f32>,
 }
 
 /// `a,b,c`: keys, each one character, from 1 to `max` of them.
@@ -411,7 +426,7 @@ fn key_list<'a>(list: Token<'a>, max: usize, what: &str) -> Parsed<Vec<Token<'a>
 
 impl<'a> Parser<'a, '_> {
     /// `bush NAME palette=P size=WxDxH keys=... [seed=] [roughness=] [dither=]
-    /// [flowers=...] [density=] [unit=]` (#30).
+    /// [flowers=...] [density=] [unit=] [ao=on|off] [wind=W]` (#30, #36).
     pub(super) fn bush(&mut self, node: &Node<'a>) -> Parsed<()> {
         no_children(node, "a bush")?;
         let mut header = Header::new(node, "bush")?;
@@ -460,9 +475,11 @@ impl<'a> Parser<'a, '_> {
             .map(|t| whole(t, 0, 100, "A density of flowers per 100 surface voxels"))
             .transpose();
         let unit = header.option("unit").map(voxel_unit).transpose();
+        let ao = header.option("ao").map(super::ao_option).transpose();
+        let wind = header.option("wind").map(super::wind_option).transpose();
         let rest = header.finish(
             "bush",
-            "`palette=`, `size=`, `keys=`, `seed=`, `roughness=`, `dither=`, `flowers=`, `density=` or `unit=`",
+            "`palette=`, `size=`, `keys=`, `seed=`, `roughness=`, `dither=`, `flowers=`, `density=`, `unit=`, `ao=` or `wind=`",
         );
         first_error([
             palette.as_ref().err(),
@@ -474,6 +491,8 @@ impl<'a> Parser<'a, '_> {
             flowers.as_ref().err(),
             density.as_ref().err(),
             unit.as_ref().err(),
+            ao.as_ref().err(),
+            wind.as_ref().err(),
             rest.as_ref().err(),
         ])?;
         let (
@@ -486,8 +505,10 @@ impl<'a> Parser<'a, '_> {
             Ok(flowers),
             Ok(density),
             Ok(unit),
+            Ok(ao),
+            Ok(wind),
         ) = (
-            palette, size, keys, seed, roughness, dither, flowers, density, unit,
+            palette, size, keys, seed, roughness, dither, flowers, density, unit, ao, wind,
         )
         else {
             return Err(name.error(ErrorCode::Syntax, "Malformed bush"));
@@ -512,7 +533,9 @@ impl<'a> Parser<'a, '_> {
                 },
                 keys,
                 flowers: flowers.unwrap_or_default(),
+                wind,
             })),
+            ao: ao.unwrap_or(false),
         });
         self.order.push(super::Def::Voxels(self.models.len() - 1));
         Ok(())
