@@ -18,12 +18,13 @@ Usage:
   meshbox check <file> [--json]
       Validate a file and print its diagnostics.
   meshbox render <file> --out <dir> [--scale <n>] [--model <name>]
-                 [--variants <n>] [--pivots] [--json]
+                 [--variants <n>] [--pivots] [--frame-step <n>] [--json]
       Validate a file, then write model-<name>.glb for each model (or only
       --model), palette.png, preview.png, scatter-<name>.glb for each scatter
       (without --model) and meshbox.json to <dir>. With
       --variants, render the --model generator grown from <n> seeds instead,
-      its preview a grid of them.
+      its preview a grid of them. Without --variants, the preview ends with a
+      strip of frames for each clip of a model it draws.
 
 <file> may be `-` for standard input; its imports are then read relative to
 the current directory.
@@ -35,6 +36,8 @@ Options:
   --model <n>   Write only this model's glb and preview.
   --variants <n> Render <n> seeds of the generated --model, 1..=256.
   --pivots      Mark each part's pivot with a cross in the preview.
+  --frame-step <n> Ticks between a clip strip's frames, 1..=1048576 (default:
+                8 frames across the clip).
   -h, --help    Print this help.
   -V, --version Print the version.
 
@@ -58,6 +61,8 @@ struct Options {
     variants: Option<u32>,
     /// `--pivots`: mark each part's pivot in the preview.
     pivots: bool,
+    /// `--frame-step N`: ticks between the frames of a clip's strip.
+    frame_step: Option<u32>,
     json: bool,
 }
 
@@ -146,6 +151,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut variants = None;
     let mut json = false;
     let mut pivots = false;
+    let mut frame_step = None;
     while let Some(arg) = iter.next() {
         // An option is not a value: `--out --json` is missing the directory.
         let mut value = |name: &str| {
@@ -173,6 +179,15 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
                     .filter(|n| (1..=32).contains(n))
                     .ok_or_else(|| format!("--scale is 1 to 32, not `{text}`"))?;
                 scale = Some(n);
+            }
+            "--frame-step" if command == "render" => {
+                let text = value("--frame-step")?;
+                let n: u32 = text
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=1 << 20).contains(n))
+                    .ok_or_else(|| format!("--frame-step is 1 to 1048576, not `{text}`"))?;
+                frame_step = Some(n);
             }
             "--variants" if command == "render" => {
                 let text = value("--variants")?;
@@ -217,6 +232,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         model,
         variants,
         pivots,
+        frame_step,
         json,
     })
 }
@@ -564,6 +580,7 @@ fn render(
         scale: options.scale,
         grid: true,
         pivots: options.pivots,
+        frame_step: options.frame_step,
     };
     let preview = match columns {
         Some(c) => document.preview_grid_with(&names, c, &preview_options, limits),

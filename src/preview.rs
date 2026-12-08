@@ -6,6 +6,9 @@
 //! meet, at a T-junction too, leave no crack, and the model's origin and unit do not
 //! change a pixel.
 
+use std::collections::HashMap;
+
+use crate::clip::Clip;
 use crate::document::{Document, Entry, Source};
 use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
@@ -26,6 +29,9 @@ pub struct PreviewOptions {
     pub grid: bool,
     /// A small cross at each part's pivot (#38), in every view (default off).
     pub pivots: bool,
+    /// Ticks between the frames of a clip's strip (#34), 1 to 1048576; `None` (the
+    /// default) spreads 8 frames over the clip.
+    pub frame_step: Option<u32>,
 }
 
 impl Default for PreviewOptions {
@@ -34,6 +40,7 @@ impl Default for PreviewOptions {
             scale: 8,
             grid: true,
             pivots: false,
+            frame_step: None,
         }
     }
 }
@@ -414,6 +421,12 @@ pub(crate) fn check_scale(options: &PreviewOptions) -> Result<()> {
             format!("A preview's scale is 1 to 32, not {}", options.scale),
         ));
     }
+    if let Some(step) = options.frame_step.filter(|s| !(1..=1 << 20).contains(s)) {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            format!("A strip's frame step is 1 to 1048576 ticks, not {step}"),
+        ));
+    }
     Ok(())
 }
 
@@ -456,7 +469,22 @@ pub(crate) fn sheet(
         height = height.saturating_add(row_height.saturating_add(ROW_GAP));
         scene_rows.push((scene, frame, row_height));
     }
-    let height = if rows.is_empty() && scene_rows.is_empty() {
+    // A strip for each clip of a model drawn, after the scenes; their frames pose at
+    // most `max_triangles` triangles together.
+    let mut strip_rows = Vec::new();
+    let mut budget = StripBudget::new(limits);
+    for clip in doc.clips() {
+        let drawn = doc.find(clip.model()).is_ok_and(|e| models.contains(&e));
+        if !drawn {
+            continue;
+        }
+        let (strip, frame, row_width, row_height) =
+            strip_row(doc, clip, options, limits, &mut budget, (width, height))?;
+        width = width.max(row_width.saturating_add(2 * MARGIN));
+        height = height.saturating_add(row_height.saturating_add(ROW_GAP));
+        strip_rows.push((strip, frame, row_height));
+    }
+    let height = if rows.is_empty() && scene_rows.is_empty() && strip_rows.is_empty() {
         2 * MARGIN
     } else {
         height - ROW_GAP + MARGIN
@@ -485,6 +513,10 @@ pub(crate) fn sheet(
             MARGIN,
             y + label_font::HEIGHT + LABEL_GAP,
         );
+        y += row_height + ROW_GAP;
+    }
+    for (strip, frame, row_height) in strip_rows {
+        draw_strip(doc, &mut sheet, &strip, &frame, y, limits)?;
         y += row_height + ROW_GAP;
     }
     Ok(sheet)
@@ -572,6 +604,289 @@ fn copy(sheet: &mut Image, view: &Image, x: u32, y: u32) {
             }
         }
     }
+}
+
+/// The most frames a clip's strip draws.
+pub(crate) const MAX_FRAMES: usize = 32;
+
+/// The ticks a clip's strip draws: every `frame_step` ticks from 0, or 8 frames
+/// spread over the clip. A `once` clip's strip ends on its last tick; a `loop`
+/// clip's stops before its length, which shows tick 0 again. At most
+/// [`MAX_FRAMES`].
+pub(crate) fn strip_ticks(clip: &Clip, frame_step: Option<u32>) -> Vec<u32> {
+    let length = clip.length();
+    let end = if clip.looping() {
+        length.saturating_sub(1)
+    } else {
+        length
+    };
+    let mut ticks: Vec<u32> = match frame_step {
+        Some(step) => (0..=end)
+            .step_by(step.max(1) as usize)
+            .take(MAX_FRAMES)
+            .collect(),
+        None => {
+            let parts = if clip.looping() { 8 } else { 7 };
+            (0..8u64)
+                .map(|i| (i * u64::from(length) / parts) as u32)
+                .filter(|&t| t <= end)
+                .collect()
+        }
+    };
+    ticks.dedup();
+    ticks
+}
+
+/// A clip's strip planned: its label, model and ticks, the box around the model at
+/// every tick drawn, in the model's units, and whether its frames are drawn.
+struct Strip<'a> {
+    clip: &'a Clip,
+    entry: Entry,
+    label: String,
+    ticks: Vec<u32>,
+    min: [f32; 3],
+    max: [f32; 3],
+    fits: bool,
+}
+
+/// The posed triangles of `clip`'s model at `tick`.
+fn strip_triangles(
+    doc: &Document,
+    clip: &Clip,
+    entry: Entry,
+    tick: u32,
+    limits: &Limits,
+) -> Result<(Vec<Tri>, Vec<Tri>)> {
+    model::posed_triangles(
+        doc,
+        entry,
+        &clip.sample(u64::from(tick)),
+        limits.max_triangles,
+    )
+    .ok_or_else(|| too_many(clip.model(), limits))
+}
+
+/// What the strips of a sheet may cost: the triangles their frames pose together, at
+/// most `max_triangles` with the parts walked, and each model's cost, counted once.
+struct StripBudget {
+    left: u64,
+    counts: HashMap<Entry, Option<u64>>,
+}
+
+impl StripBudget {
+    fn new(limits: &Limits) -> StripBudget {
+        StripBudget {
+            left: limits.max_triangles,
+            counts: HashMap::new(),
+        }
+    }
+}
+
+/// The ticks, label and box at rest of `clip`'s strip, before it is posed.
+fn strip_plan<'a>(
+    doc: &'a Document,
+    clip: &'a Clip,
+    options: &PreviewOptions,
+) -> Result<Strip<'a>> {
+    let entry = doc.find(clip.model())?;
+    let row = row(doc, entry);
+    Ok(Strip {
+        clip,
+        entry,
+        label: format!(
+            "{} {} {} ticks {}",
+            clip.name(),
+            clip.model(),
+            clip.length(),
+            if clip.looping() { "loop" } else { "once" }
+        ),
+        ticks: strip_ticks(clip, options.frame_step),
+        min: row.min,
+        max: row.max,
+        fits: false,
+    })
+}
+
+/// Poses `strip` at each of its ticks for its box, when its frames fit in `budget`:
+/// when they do not, it is drawn as its label alone, which says so.
+fn strip_pose(
+    doc: &Document,
+    strip: &mut Strip,
+    budget: &mut StripBudget,
+    limits: &Limits,
+) -> Result<()> {
+    // A frame costs its triangles and the parts it walks: the glb's nodes, each of
+    // which it visits once.
+    let count = *budget.counts.entry(strip.entry).or_insert_with(|| {
+        let nodes = model::Graph::new(doc, &[strip.entry])
+            .ok()
+            .map(|g| g.node_count(strip.entry) as u64)?;
+        let triangles = model::triangle_count(doc, strip.entry, limits.max_triangles)?;
+        Some(triangles.saturating_add(nodes).saturating_add(1))
+    });
+    let cost = count.map(|c| c.saturating_mul(strip.ticks.len() as u64));
+    match cost {
+        Some(cost) if cost <= budget.left => budget.left -= cost,
+        _ => {
+            strip.label.push_str(" too many triangles to draw");
+            return Ok(());
+        }
+    }
+    strip.fits = true;
+    for &tick in &strip.ticks {
+        let (o, c) = strip_triangles(doc, strip.clip, strip.entry, tick, limits)?;
+        for p in o.iter().chain(&c).flat_map(|t| t.corners) {
+            strip.min = [0, 1, 2].map(|i| strip.min[i].min(p[i]));
+            strip.max = [0, 1, 2].map(|i| strip.max[i].max(p[i]));
+        }
+    }
+    Ok(())
+}
+
+/// The width of each of `strip`'s cells: its frame, or its widest tick label.
+fn strip_cell(strip: &Strip, frame: &Frame) -> u32 {
+    strip
+        .ticks
+        .iter()
+        .map(|t| label_font::width(&t.to_string()))
+        .fold(frame.width, u32::max)
+}
+
+/// The width and height of `strip`'s frames drawn side by side, each under its tick:
+/// nothing when they are not drawn.
+fn strip_size(strip: &Strip, frame: &Frame) -> (u32, u32) {
+    if !strip.fits {
+        return (0, 0);
+    }
+    let n = strip.ticks.len() as u32;
+    let width = strip_cell(strip, frame)
+        .saturating_mul(n)
+        .saturating_add(GAP * n.saturating_sub(1));
+    (
+        width.max(1),
+        (label_font::HEIGHT + LABEL_GAP).saturating_add(frame.height),
+    )
+}
+
+/// The width and height of `strip`'s row: its label above its frames.
+fn strip_row_size(strip: &Strip, frame: &Frame) -> (u32, u32) {
+    let (w, h) = strip_size(strip, frame);
+    let height = if h == 0 {
+        label_font::HEIGHT
+    } else {
+        (label_font::HEIGHT + LABEL_GAP).saturating_add(h)
+    };
+    (w.max(label_font::width(&strip.label)), height)
+}
+
+/// `strip`'s frames: its model's 3/4 view at each tick, side by side in one box, each
+/// under its tick.
+fn strip_image(doc: &Document, strip: &Strip, frame: &Frame, limits: &Limits) -> Result<Image> {
+    let (width, height) = strip_size(strip, frame);
+    limits.check_image(width, height)?;
+    let mut image = Image::new_with(width, height, limits)?;
+    image.fill_rect(0, 0, width, height, BACKGROUND);
+    let cell = strip_cell(strip, frame);
+    let mut x = 0;
+    for &tick in &strip.ticks {
+        label_font::draw(&mut image, x, 0, &tick.to_string(), LABEL);
+        let (o, c) = strip_triangles(doc, strip.clip, strip.entry, tick, limits)?;
+        let view = render(
+            frame,
+            &shape_triangles(frame, &o),
+            &shape_triangles(frame, &c),
+            limits,
+        )?;
+        copy(&mut image, &view, x, label_font::HEIGHT + LABEL_GAP);
+        x += cell + GAP;
+    }
+    Ok(image)
+}
+
+fn strip_frame(min: [f32; 3], max: [f32; 3], options: &PreviewOptions) -> Frame {
+    Frame::new(View::Iso, min, max, options.scale)
+}
+
+/// Plans the strip of `clip` within a sheet already `width` by `height`: its size is
+/// checked against `limits` at rest, before any frame is posed, then posed within
+/// `budget`. Returns it with its frame, and the width and height of its row.
+fn strip_row<'a>(
+    doc: &'a Document,
+    clip: &'a Clip,
+    options: &PreviewOptions,
+    limits: &Limits,
+    budget: &mut StripBudget,
+    (width, height): (u32, u32),
+) -> Result<(Strip<'a>, Frame, u32, u32)> {
+    let mut strip = strip_plan(doc, clip, options)?;
+    // At rest, the strip is as large as it can be smaller than posed.
+    let rest = strip_frame(strip.min, strip.max, options);
+    limits.check_image(rest.width, rest.height)?;
+    strip.fits = true;
+    let (w, h) = strip_row_size(&strip, &rest);
+    limits.check_image(
+        width.max(w.saturating_add(2 * MARGIN)),
+        height.saturating_add(h),
+    )?;
+    strip.fits = false;
+    strip_pose(doc, &mut strip, budget, limits)?;
+    let frame = strip_frame(strip.min, strip.max, options);
+    limits.check_image(frame.width, frame.height)?;
+    let (w, h) = strip_row_size(&strip, &frame);
+    Ok((strip, frame, w, h))
+}
+
+/// Draws a planned strip's row at `y`: its label above its frames.
+fn draw_strip(
+    doc: &Document,
+    sheet: &mut Image,
+    strip: &Strip,
+    frame: &Frame,
+    y: u32,
+    limits: &Limits,
+) -> Result<()> {
+    label_font::draw(sheet, MARGIN, y, &strip.label, LABEL);
+    if strip.fits {
+        let image = strip_image(doc, strip, frame, limits)?;
+        copy(sheet, &image, MARGIN, y + label_font::HEIGHT + LABEL_GAP);
+    }
+    Ok(())
+}
+
+/// The strip of `clip` alone: its label above its frames. Its frames pose at most
+/// `max_triangles` triangles together.
+pub(crate) fn clip_sheet(
+    doc: &Document,
+    clip: &Clip,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Image> {
+    check_scale(options)?;
+    let mut budget = StripBudget::new(limits);
+    let (strip, frame, w, h) = strip_row(
+        doc,
+        clip,
+        options,
+        limits,
+        &mut budget,
+        (2 * MARGIN, 2 * MARGIN),
+    )?;
+    if !strip.fits {
+        return Err(Error::new(
+            ErrorCode::LimitExceeded,
+            format!(
+                "The strip of clip `{}` poses more triangles than the limit of {}",
+                clip.name(),
+                limits.max_triangles
+            ),
+        ));
+    }
+    let width = w.saturating_add(2 * MARGIN);
+    let height = h.saturating_add(2 * MARGIN);
+    let mut sheet = Image::new_with(width, height, limits)?;
+    sheet.fill_rect(0, 0, width, height, BACKGROUND);
+    draw_strip(doc, &mut sheet, &strip, &frame, MARGIN, limits)?;
+    Ok(sheet)
 }
 
 /// A scatter's scene planned: its label and box in the terrain's units, and whether

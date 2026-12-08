@@ -227,6 +227,28 @@ palette props_frost from=props
 
 model chest_frost = chest:recolor(props_frost)
 
+; A chest of primitives whose lid swings open on a hinge at its back edge, and a
+; windmill whose sails turn: parts with pivots, animated by clips counted in ticks.
+model chest_lid palette=props origin=0,0,0
+  box size=10x8x2 at=-5,0,-4 key=w top=W
+model treasure palette=props origin=0,0,0
+  part body  box size=10x8x6 at=-5,0,-4 key=k top=w
+  part lid   use=chest_lid at=0,6,0 pivot=0,0,-4   ; the hinge
+  part latch box size=2x1x2 at=-1,4,4 key=g
+clip treasure_open model=treasure once
+  lid rotate_x 0:0 16:-110 20:-100 ease=linear
+
+model sails palette=props origin=0,0,0
+  box size=2x1x16 at=-1,-8,0 key=s
+  box size=16x1x2 at=-8,-1,0 key=S
+  box size=2x2x2 at=-1,-1,-1 key=k
+model windmill palette=props origin=0,0,0
+  part tower box size=8x8x16 at=-4,0,-4 key=W top=k
+  part roof  prism size=10x10x4 at=-5,16,-5 key=r sides=k
+  part sails use=sails at=0,13,5 pivot=0,0,0
+clip windmill_turn model=windmill loop
+  sails rotate_z 0:0 240:360 ease=linear
+
 palette ground
   g #5f9e45   ; grass
   G #86bd5a   ; grass, lit

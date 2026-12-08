@@ -548,6 +548,45 @@ impl Document {
         preview::sheet(self, &models, &scenes, options, limits)
     }
 
+    /// The strip of the clip named `name`, within the default [`Limits`]: see
+    /// [`Document::preview_clip_with`].
+    pub fn preview_clip(&self, name: &str, options: &PreviewOptions) -> Result<Image> {
+        self.preview_clip_with(name, options, &Limits::default())
+    }
+
+    /// The strip of the clip named `name` within `limits` (#34): its name, model,
+    /// length and `loop` or `once` above its model's 3/4 view at each of its frames,
+    /// side by side in one box, each under its tick. The frames are every
+    /// [`PreviewOptions::frame_step`] ticks from 0, or up to 8 spread over the clip, at most
+    /// 32; a `loop` clip's stop before its length, which shows tick 0 again. A sheet
+    /// from [`Document::preview_with`] ends with the strip of each clip of a model it
+    /// draws.
+    ///
+    /// ```
+    /// use meshbox::{Document, PreviewOptions};
+    ///
+    /// let document = Document::parse(
+    ///     "palette p\n  w #8a5a2b\nmodel chest palette=p unit=1\n  \
+    ///      part base box size=4x3x2 at=0,0,0 key=w\n  \
+    ///      part lid box size=4x3x1 at=0,2,0 key=w pivot=0,0,3\n\
+    ///      clip open model=chest once\n  lid rotate_x 0:0 14:-90 ease=linear\n",
+    /// )?;
+    /// let strip = document.preview_clip("open", &PreviewOptions::default())?;
+    /// assert!(strip.width() > 8 * 40);
+    /// # Ok::<(), meshbox::Error>(())
+    /// ```
+    pub fn preview_clip_with(
+        &self,
+        name: &str,
+        options: &PreviewOptions,
+        limits: &Limits,
+    ) -> Result<Image> {
+        let clip = self
+            .clip(name)
+            .ok_or_else(|| Error::new(ErrorCode::UnknownName, format!("Unknown clip `{name}`")))?;
+        preview::clip_sheet(self, clip, options, limits)
+    }
+
     /// The scene of the scatter named `name`, within the default [`Limits`]: see
     /// [`Document::preview_scatter_with`].
     pub fn preview_scatter(&self, name: &str, options: &PreviewOptions) -> Result<Image> {

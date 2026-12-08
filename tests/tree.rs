@@ -235,6 +235,7 @@ fn variants_grow_the_seeds_after_the_tree_s() {
                 scale: 2,
                 grid: false,
                 pivots: false,
+                frame_step: None,
             },
             &Limits::default(),
         )
