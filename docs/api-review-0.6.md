@@ -5,8 +5,8 @@ it can stay as it is through 1.x, and what should change before 1.0. Each change
 an issue in the [`1.0` milestone](https://github.com/jmsansan/meshbox/milestone/7).
 
 The crate's shape is sound: zero dependencies, `#![forbid(unsafe_code)]`, every item
-documented (`#![warn(missing_docs)]`), every error a stable `ErrorCode` with a
-position, and one entry type (`Document`) from which everything else is borrowed.
+documented (`#![warn(missing_docs)]`), every error a stable `ErrorCode` (with a
+position wherever the text has one), and one entry type (`Document`) from which everything else is borrowed.
 The text format and the CLI's JSON are the parts people depend on most, and both are
 additive by design. Most of what follows tidies the Rust API around them.
 
@@ -36,7 +36,8 @@ Every output method has a `_with(…, &Limits)` twin: `mesh`/`mesh_with`, `glb`/
 `export`/`export_with`/`export_models_with`, `preview`/`preview_with`,
 `preview_clip`/`preview_clip_with`, `preview_scatter`/`preview_scatter_with`,
 `preview_models_with`, `preview_grid_with`, `variants`/`variants_with`,
-`scatter_glb`/`scatter_glb_with`, `palette_texture`/`palette_texture_with`. That is
+`scatter_glb`/`scatter_glb_with`, `palette_texture`/`palette_texture_with`, and
+`Image::new`/`Image::new_with` outside `Document`. That is
 about half of `Document`'s 42 methods. A document parsed with limits almost always wants
 the same limits for its output, so the `Document` should keep them (#67).
 
@@ -62,7 +63,7 @@ the same limits for its output, so the `Document` should keep them (#67).
 
 `Export` is what a game loads from: `meshes()`, `palette_png()`, `glb_files()`,
 `glb(name)`, `node_count(name)`, `nodes(name)` and `chunks(name)`. All stay. `GlbNode`'s
-public fields become `#[non_exhaustive]` (#68) so that later glTF features (skins,
+struct becomes `#[non_exhaustive]` (#68) so that later glTF features (skins,
 morph targets, lights) can add fields.
 
 ## Plain data
@@ -78,10 +79,17 @@ limit, preview option or output field would need a major version.
 | `PreviewOptions` | public fields, `Default` | `#[non_exhaustive]`, chainable setters (#68) |
 | `Mesh` | public fields and two private ones | `#[non_exhaustive]`; custom attributes as a list (#72) |
 | `MeshStats`, `Bounds`, `GlbNode`, `Instance`, `HeightGrid` | public fields | `#[non_exhaustive]` (#68) |
+| `Error` | public `code`, `message`, `position`, `file` | `#[non_exhaustive]` (#68), built with `Error::new` and `Error::at`; `message` is not stable, match on `code` |
 | `Pose` | `#[non_exhaustive]` | Keep. |
 | `Color` | public `r`, `g`, `b`, `a` | Keep: a color will never grow a field. |
 | `Position` | public `line`, `column` | Keep. |
-| `Error` | public `code`, `message`, `position`, `file` | Keep. `message` is documented as not stable; match on `code`. |
+
+## Palettes
+
+`Palette` (`name`, `keys`, `ramps`, `color(key)`, `material(key)`, `materials`):
+keep. Keys are `char`s as in the text, colors `Color`, ramps their names and keys
+in order. `PaletteTexture` (`image`, `uv(palette, key)`): keep; it is what a
+renderer samples, and `uv` takes names, as the rest of the API should (#69).
 
 ## Models and names
 
@@ -89,13 +97,23 @@ limit, preview option or output field would need a major version.
 `size`, `origin`, `unit`, `voxel`, `solid_count`, `ao`, `bounds`, `height`, `key`, …):
 keep. Their `palette_index()` returns an index into `Document::palettes()` while
 scatters and clips name their models; names are the format's way of referring to
-things, so `palette()` should return the palette's name (#69).
+things, so `palette()` should return the palette's name (#69). `ShapeModel::bounds()`
+returns a `([f32; 3], [f32; 3])` tuple where `Mesh::bounds()` returns
+`Option<Bounds>`; it should return `Bounds` too (#69).
 
 ## Generators
 
 `Generated` gives a generator's `name`, `seed`, `kind` and `tips`. `kind()` is a
 `&'static str` (`"tree"`, `"bush"`, `"rock"`): an enum like `TerrainStyle` and
 `Instancing`, with `as_str` for the JSON, fits the rest of the API (#70).
+
+## Meshes
+
+`Mesh`'s geometry fields (`positions`, `normals`, `uvs`, `indices`) and its
+methods `stats` (`MeshStats`: vertices, triangles, and the triangles before greedy
+meshing), `bounds` (`Option<Bounds>`, `None` when empty), `opaque_indices`,
+`translucent_indices`, `water_indices` and `to_bytes`: keep. The index ranges are
+the API; `translucent_start` as a public field duplicates them (#72).
 
 ## Materials, AO and wind (new in 0.6)
 
@@ -112,20 +130,25 @@ model rather than the mesh.
 ## Animation
 
 `Clip` (`name`, `model`, `looping`, `tick_rate`, `length`, `nodes`, `local_tick`,
-`sample`), `Pose`, `Property` and `Ease` (both `#[non_exhaustive]`): keep. Ticks as
+`sample`), `Pose`, `Property` and `Ease` (all `#[non_exhaustive]`; `Property::name` gives the
+format's name): keep. Ticks as
 `u64` and quaternions as `[f32; 4]` match the glTF output and Diamon's fixed tick.
 
 ## Scatter and terrain
 
-`Scatter`, `InstanceGroup`, `Instance`, `Instancing`, `Terrain`, `TerrainStyle` and
-`HeightGrid`: keep, with `#[non_exhaustive]` on `Instance` and `HeightGrid` (#68).
+`Scatter` (`name`, `terrain`, `instancing`, `groups`, `instance_count`),
+`InstanceGroup` (`model`, `source`, `seed`, `instances`), `Instance`, `Instancing`,
+`Terrain`, `TerrainStyle` and `HeightGrid`: keep, with `#[non_exhaustive]` on `Instance` and `HeightGrid` (#68).
 `HeightGrid::to_bytes` and `Mesh::to_bytes` are documented as hashing aids, not file
 formats.
 
 ## Images
 
 `Image` (`new`, `new_with`, `width`, `height`, `pixels`, `pixel`, `set_pixel`,
-`fill_rect`) and `Color`: keep. `meshbox::png` is the only public module
+`fill_rect`): keep, `new_with` folded into #67. `Color` (`r`, `g`, `b`, `a`; `rgb`,
+`rgba`, `to_array`, `is_opaque`; `TRANSPARENT`, `BLACK`, `WHITE`; `FromStr` and
+`Display` as `#rrggbb[aa]`): keep. `Limits::check_image(width, height)` is the check
+`Image::new_with` uses, public for callers that allocate their own images: keep. `meshbox::png` is the only public module
 (`png::encode`, `png::write_file`); `Image::to_png()` puts the encoder where users look,
 and writing a file is `std::fs::write` (#71).
 
@@ -133,7 +156,7 @@ and writing a file is `std::fs::write` (#71).
 
 `ErrorCode` is `#[non_exhaustive]` with a stable `as_str` shared with spritebox, and
 `ErrorCode::ALL` lists the codes: keep. `Error::new` and `Error::at` are public so
-that loaders can return positioned errors: keep. `Result<T>` alias: keep.
+that loaders can return positioned errors, and `Position::new` with them: keep. `Result<T>` alias: keep.
 
 ## What is unstable today
 

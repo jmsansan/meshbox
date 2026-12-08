@@ -23,20 +23,20 @@ for `wasm32-unknown-unknown`.
 
 ![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest, a chest with a hinged lid, a windmill, a meadow, an oak, a shrub and a boulder, each from the front, the right, the top and a 3/4 view, then the meadow with its forest of oaks, shrubs and boulders, then strips of the chest opening and the windmill turning](docs/showcase-preview.png)
 
-The [showcase](examples/showcase.meshbox): props for a small forest game, the ground they stand on and
-its forest, as `meshbox render` draws them. Three are voxels; the well and the cottage are made of
-primitives, the cottage's two lit windows an emissive key, the second a mirrored copy
-of the first; the fence is a
-grid stood up and the barrel a grid turned on a lathe; the frosty chest is the chest
-recolored into a palette derived from the first. The meadow is a 64 by 64 terrain:
-seeded noise hills, a plot flattened for the cottage, a sand path up to it, a pond
-in a hollow, dithered borders between its keys, and a glb in 16-cell chunks with
-its heights for a physics engine. The voxel props bake ambient occlusion into their
-corners. The oak, the shrub and the boulder are grown from seeds, the oak's leaves
-crossed cards cut out with gaps and weighted for the wind, the shrub swaying a little, and a scatter places four oak variants, three shrub variants and turned,
+The [showcase](examples/showcase.meshbox): props for a small forest game, the ground
+they stand on and its forest, as `meshbox render` draws them. Three are voxels,
+with ambient occlusion baked into their corners; the well and the cottage are made
+of primitives, the cottage's two windows lit by an emissive key, the second a
+mirrored copy of the first; the fence is a grid stood up and the barrel a grid
+turned on a lathe; the frosty chest is the chest recolored into a palette derived
+from the first. The meadow is a 64 by 64 terrain: seeded noise hills, a plot
+flattened for the cottage, a sand path up to it, a pond in a hollow, dithered
+borders between its keys, and a glb in 16-cell chunks with its heights for a
+physics engine. The oak, the shrub and the boulder are grown from seeds, the oak's
+leaves crossed cards cut out with gaps and weighted for the wind, the shrub swaying
+a little, and a scatter places four oak variants, three shrub variants and turned,
 scaled boulders over the meadow, off the path and out of the pond: the row after the
-models is
-that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once. A
+models is that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once. A
 chest of primitives swings its lid open on a pivot at its back edge, and a windmill's sails
 turn on theirs: two clips, exported as glTF animations, drawn in the last two rows as
 strips of frames.
