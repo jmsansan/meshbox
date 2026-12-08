@@ -910,19 +910,36 @@ fn layout(
 
 /// The terrain's triangles for a preview, in cells (heights divided by the cell's
 /// side), opaque then translucent; `None` past `max`.
-pub(crate) fn triangles(terrain: &Terrain, max: u64) -> Option<(Vec<Tri>, Vec<Tri>)> {
+pub(crate) fn triangles(
+    terrain: &Terrain,
+    palette: &crate::Palette,
+    max: u64,
+) -> Option<(Vec<Tri>, Vec<Tri>)> {
     if terrain.triangle_count() > max {
         return None;
     }
     let (opaque, clear, water) = terrain.faces();
-    let tri = |f: &Face| Tri {
-        corners: f.corners.map(|c| [c[0], c[1] / terrain.cell, c[2]]),
-        normal: f.normal,
-        color: terrain.keys[f.key as usize].1,
+    let tri = |f: &Face| {
+        let (key, color) = terrain.keys[f.key as usize];
+        Tri {
+            corners: f.corners.map(|c| [c[0], c[1] / terrain.cell, c[2]]),
+            normal: f.normal,
+            color,
+            look: palette.look(key),
+        }
+    };
+    // Water is drawn as water, whatever its key's material, as in the glb.
+    let water_tri = |f: &Face| Tri {
+        look: Default::default(),
+        ..tri(f)
     };
     Some((
         opaque.iter().map(tri).collect(),
-        clear.iter().chain(&water).map(tri).collect(),
+        clear
+            .iter()
+            .map(tri)
+            .chain(water.iter().map(water_tri))
+            .collect(),
     ))
 }
 

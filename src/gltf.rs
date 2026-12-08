@@ -5,15 +5,20 @@
 //! a child node with its own matrix that refers to that model's mesh, written once
 //! however many nodes share it. One opaque material samples the palette
 //! texture, embedded as PNG, with nearest filtering and clamped edges; translucent
-//! keys use a second material with `alphaMode: BLEND`. Nothing depends on the time
+//! keys use a second material with `alphaMode: BLEND`, and the keys of a `material`
+//! block (#35) one more material for each distinct set of properties, each primitive
+//! drawing one material's triangles. Nothing depends on the time
 //! or the platform, so the same document gives the same bytes. A model's clips are
 //! animations of its pivot nodes, keyed in seconds, their ticks a second in `extras`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::clip::Channel;
 use crate::json::quote;
+use crate::material::Material;
 use crate::mesh::Mesh;
+use crate::palette::{Palette, PaletteTexture};
 use crate::scatter::Instance;
 use crate::{Error, ErrorCode, Result};
 
@@ -53,6 +58,112 @@ pub(crate) struct Animation<'a> {
     pub channels: Vec<Channel>,
 }
 
+/// The kinds of triangle a mesh holds, each drawn with materials of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    Opaque = 0,
+    Clear = 1,
+    Water = 2,
+}
+
+/// A mesh's triangles of each kind.
+fn segments(mesh: &Mesh) -> [(Kind, &[u32]); 3] {
+    [
+        (Kind::Opaque, mesh.opaque_indices()),
+        (Kind::Clear, mesh.translucent_indices()),
+        (Kind::Water, mesh.water_indices()),
+    ]
+}
+
+/// The materials of the keys (#35), found by the texel a triangle's UV is in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Looks {
+    size: [u32; 2],
+    by_texel: HashMap<(u32, u32), Material>,
+}
+
+impl Looks {
+    /// The materials of `palettes`' keys, at their texels in `texture`.
+    pub(crate) fn new(palettes: &[Palette], texture: Option<&PaletteTexture>) -> Looks {
+        let Some(texture) = texture else {
+            return Looks::default();
+        };
+        let mut by_texel = HashMap::new();
+        for (i, p) in palettes.iter().enumerate() {
+            for &(key, material) in &p.materials {
+                if let Some(texel) = texture.texel(i, key) {
+                    by_texel.insert(texel, material);
+                }
+            }
+        }
+        Looks {
+            size: [texture.image().width(), texture.image().height()],
+            by_texel,
+        }
+    }
+
+    fn of(&self, uv: [f32; 2]) -> Option<Material> {
+        if self.by_texel.is_empty() {
+            return None;
+        }
+        let at = |v: f32, n: u32| ((v * n as f32).floor().max(0.0) as u32).min(n - 1);
+        let texel = (at(uv[0], self.size[0]), at(uv[1], self.size[1]));
+        self.by_texel.get(&texel).copied()
+    }
+}
+
+/// A glTF material of `kind` with `material`'s properties, sampling the palette
+/// texture: `KHR_materials_unlit` for `unlit`, and the texture as emissive for
+/// `emissive=`, past 1 with `KHR_materials_emissive_strength`.
+fn material_json(kind: Kind, material: Option<&Material>) -> String {
+    let base = match kind {
+        Kind::Opaque => "opaque",
+        Kind::Clear => "translucent",
+        Kind::Water => "water",
+    };
+    let m = material.copied().unwrap_or_default();
+    let name = match material {
+        Some(m) => format!("{base} {}", m.describe()),
+        None => base.to_owned(),
+    };
+    let mut out = format!(
+        "{{\"name\":{},\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":0}},\"metallicFactor\":{},\"roughnessFactor\":{}}}",
+        quote(&name),
+        number(m.metallic.unwrap_or(0.0)),
+        number(m.roughness.unwrap_or(1.0))
+    );
+    let mut extensions = Vec::new();
+    if let Some(s) = m.emissive.filter(|s| *s > 0.0) {
+        let factor = s.min(1.0);
+        let _ = write!(
+            out,
+            ",\"emissiveTexture\":{{\"index\":0}},\"emissiveFactor\":{}",
+            vec3([factor; 3])
+        );
+        if s > 1.0 {
+            extensions.push(format!(
+                "\"KHR_materials_emissive_strength\":{{\"emissiveStrength\":{}}}",
+                number(s)
+            ));
+        }
+    }
+    if m.unlit {
+        extensions.push("\"KHR_materials_unlit\":{}".to_owned());
+    }
+    if m.cutout {
+        out.push_str(",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.5");
+    } else if kind != Kind::Opaque {
+        out.push_str(",\"alphaMode\":\"BLEND\"");
+    }
+    if m.double_sided {
+        out.push_str(",\"doubleSided\":true");
+    }
+    if !extensions.is_empty() {
+        let _ = write!(out, ",\"extensions\":{{{}}}", extensions.join(","));
+    }
+    out.push('}');
+    out
+}
 /// The shortest decimal that reads back as `v`, as JSON takes it.
 fn number(v: f32) -> String {
     // Rust prints the shortest round-trip form without an exponent; `-0` is valid.
@@ -110,7 +221,7 @@ impl Writer {
 
 /// Writes `parts` and the palette texture `png` as one `.glb` file, a node and a scene
 /// root per part.
-pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
+pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>, looks: &Looks) -> Result<Vec<u8>> {
     let nodes: Vec<Node> = parts
         .iter()
         .enumerate()
@@ -124,7 +235,7 @@ pub(crate) fn glb(parts: &[Part], png: Option<&[u8]>) -> Result<Vec<u8>> {
         })
         .collect();
     let roots: Vec<usize> = (0..nodes.len()).collect();
-    glb_tree(parts, &nodes, &roots, png, &[])
+    glb_tree(parts, &nodes, &roots, png, &[], looks)
 }
 
 /// Writes `parts`, the tree of `nodes` whose scene roots are `roots`, and the palette
@@ -135,20 +246,34 @@ pub(crate) fn glb_tree(
     roots: &[usize],
     png: Option<&[u8]>,
     animations: &[Animation],
+    looks: &Looks,
 ) -> Result<Vec<u8>> {
     let mut w = Writer {
         bin: Vec::new(),
         views: Vec::new(),
         accessors: Vec::new(),
     };
-    let any_opaque = parts.iter().any(|p| p.mesh.translucent_start > 0);
-    let any_clear = parts
-        .iter()
-        .any(|p| !p.mesh.translucent_indices().is_empty());
-    let any_water = parts.iter().any(|p| p.mesh.water > 0);
-    let opaque_material = any_opaque.then_some(0);
-    let clear_material = any_clear.then_some(any_opaque as usize);
-    let water_material = any_water.then_some(any_opaque as usize + any_clear as usize);
+    // The materials: for each kind of triangle in turn, opaque, translucent and
+    // water, each distinct material of the keys drawn, in the order first drawn. A
+    // document without `material` blocks has one material of each kind it draws.
+    let look = |mesh: &Mesh, kind: Kind, triangle: &[u32]| -> Option<Material> {
+        match kind {
+            Kind::Water => None,
+            _ => looks.of(mesh.uvs[triangle[0] as usize]),
+        }
+    };
+    let mut materials: Vec<(Kind, Option<Material>)> = Vec::new();
+    for kind in [Kind::Opaque, Kind::Clear, Kind::Water] {
+        for part in parts.iter().filter(|p| p.mesh.bounds().is_some()) {
+            let (_, indices) = segments(part.mesh)[kind as usize];
+            for t in indices.chunks_exact(3) {
+                let key = (kind, look(part.mesh, kind, t));
+                if !materials.contains(&key) {
+                    materials.push(key);
+                }
+            }
+        }
+    }
     let mut meshes = Vec::new();
     // The index of each part's mesh among those written.
     let mut mesh_of = Vec::with_capacity(parts.len());
@@ -183,21 +308,25 @@ pub(crate) fn glb_tree(
             let attributes =
                 format!("{{\"POSITION\":{position},\"NORMAL\":{normal},\"TEXCOORD_0\":{uv}}}");
             let mut primitives = Vec::new();
-            for (indices, material) in [
-                (mesh.opaque_indices(), opaque_material),
-                (mesh.translucent_indices(), clear_material),
-                (mesh.water_indices(), water_material),
-            ] {
-                if indices.is_empty() {
-                    continue;
+            for (kind, indices) in segments(mesh) {
+                // The triangles of each material, in the order drawn.
+                let mut groups: Vec<(usize, Vec<u32>)> = Vec::new();
+                for t in indices.chunks_exact(3) {
+                    let key = (kind, look(mesh, kind, t));
+                    let material = materials.iter().position(|m| *m == key).unwrap_or(0);
+                    match groups.iter_mut().find(|(m, _)| *m == material) {
+                        Some((_, list)) => list.extend_from_slice(t),
+                        None => groups.push((material, t.to_vec())),
+                    }
                 }
-                let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-                let iv = w.view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
-                let accessor = w.accessor(iv, UNSIGNED_INT, indices.len(), "SCALAR", "");
-                primitives.push(format!(
-                    "{{\"attributes\":{attributes},\"indices\":{accessor},\"material\":{},\"mode\":4}}",
-                    material.unwrap_or(0)
-                ));
+                for (material, indices) in groups {
+                    let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+                    let iv = w.view(&bytes, Some(ELEMENT_ARRAY_BUFFER));
+                    let accessor = w.accessor(iv, UNSIGNED_INT, indices.len(), "SCALAR", "");
+                    primitives.push(format!(
+                        "{{\"attributes\":{attributes},\"indices\":{accessor},\"material\":{material},\"mode\":4}}"
+                    ));
+                }
             }
             meshes.push(format!(
                 "{{\"name\":{},\"primitives\":[{}]}}",
@@ -265,8 +394,22 @@ pub(crate) fn glb_tree(
         "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"meshbox {}\"}}",
         env!("CARGO_PKG_VERSION")
     );
+    let mut used: Vec<&str> = Vec::new();
     if tree.iter().any(|n| n.instances.is_some()) {
-        json.push_str(",\"extensionsUsed\":[\"EXT_mesh_gpu_instancing\"]");
+        used.push("EXT_mesh_gpu_instancing");
+    }
+    if materials
+        .iter()
+        .any(|(_, m)| m.is_some_and(|m| m.emissive.is_some_and(|s| s > 1.0)))
+    {
+        used.push("KHR_materials_emissive_strength");
+    }
+    if materials.iter().any(|(_, m)| m.is_some_and(|m| m.unlit)) {
+        used.push("KHR_materials_unlit");
+    }
+    if !used.is_empty() {
+        let list: Vec<String> = used.iter().map(|u| format!("\"{u}\"")).collect();
+        let _ = write!(json, ",\"extensionsUsed\":[{}]", list.join(","));
     }
     let node_list: Vec<String> = roots.iter().map(|i| i.to_string()).collect();
     let _ = write!(
@@ -284,25 +427,14 @@ pub(crate) fn glb_tree(
         })?;
         let image_view = w.view(png, None);
         let _ = write!(json, ",\"meshes\":[{}]", meshes.join(","));
-        let mut materials = Vec::new();
-        let pbr = "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":1}";
-        if any_opaque {
-            materials.push(format!("{{\"name\":\"opaque\",{pbr}}}"));
-        }
-        if any_clear {
-            materials.push(format!(
-                "{{\"name\":\"translucent\",{pbr},\"alphaMode\":\"BLEND\"}}"
-            ));
-        }
-        if any_water {
-            materials.push(format!(
-                "{{\"name\":\"water\",{pbr},\"alphaMode\":\"BLEND\"}}"
-            ));
-        }
+        let list: Vec<String> = materials
+            .iter()
+            .map(|&(kind, m)| material_json(kind, m.as_ref()))
+            .collect();
         let _ = write!(
             json,
             ",\"materials\":[{}],\"textures\":[{{\"sampler\":0,\"source\":0}}],\"images\":[{{\"bufferView\":{image_view},\"mimeType\":\"image/png\"}}],\"samplers\":[{{\"magFilter\":{NEAREST},\"minFilter\":{NEAREST},\"wrapS\":{CLAMP_TO_EDGE},\"wrapT\":{CLAMP_TO_EDGE}}}]",
-            materials.join(",")
+            list.join(",")
         );
     }
     if !animations.is_empty() {

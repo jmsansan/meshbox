@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::document::{Document, Entry, Source};
+use crate::material::Look;
 use crate::mesh::Mesh;
 use crate::mesher;
 use crate::palette::PaletteTexture;
@@ -563,6 +564,8 @@ pub(crate) struct Tri {
     pub corners: [[f32; 3]; 3],
     pub normal: [f32; 3],
     pub color: Color,
+    /// What of its key's material the preview shows (#35).
+    pub look: Look,
 }
 
 /// How many triangles [`triangles`] gives for `root`, counted model by model without
@@ -626,6 +629,7 @@ pub(crate) fn triangles(doc: &Document, root: Entry, max: u64) -> Option<(Vec<Tr
                         corners,
                         normal: u.transform.apply_normal(t.normal),
                         color: t.color,
+                        look: t.look,
                     }
                 };
                 let (co, cc) = &memo[&u.model];
@@ -658,10 +662,12 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
             let side = |quads: Vec<mesher::Quad>| -> Vec<Tri> {
                 let mut out = Vec::with_capacity(quads.len() * 2);
                 for q in quads {
-                    let color = palette
+                    let (color, look) = palette
                         .keys
                         .get(q.cell as usize - 1)
-                        .map_or(Color::TRANSPARENT, |&(_, c)| c);
+                        .map_or((Color::TRANSPARENT, Look::default()), |&(k, c)| {
+                            (c, palette.look(k))
+                        });
                     let mut normal = [0.0; 3];
                     normal[q.axis] = if q.positive { 1.0 } else { -1.0 };
                     let v = q.corners.map(|c| c.map(|v| v as f32));
@@ -670,6 +676,7 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
                             corners,
                             normal,
                             color,
+                            look,
                         });
                     }
                 }
@@ -693,13 +700,14 @@ fn own_triangles(doc: &Document, e: Entry, max: u64) -> Option<(Vec<Tri>, Vec<Tr
                             corners: t.corners,
                             normal: t.normal,
                             color,
+                            look: palette.look(key),
                         }
                     })
                     .collect()
             };
             (lit(o), lit(c))
         }
-        Source::Terrain(t) => terrain::triangles(t, max)?,
+        Source::Terrain(t) => terrain::triangles(t, &doc.palettes[t.palette], max)?,
     })
 }
 
@@ -896,6 +904,7 @@ impl Posed {
             },
             normal,
             color: t.color,
+            look: t.look,
         }
     }
 }
@@ -952,6 +961,7 @@ fn walk_posed(
                     corners: t.corners,
                     normal: t.normal,
                     color: color(t.key),
+                    look: palette.look(part.keys[t.key as usize]),
                 })
                 .collect()
         };
@@ -1009,6 +1019,7 @@ fn walk_posed(
                 },
                 normal: u.transform.apply_normal(t.normal),
                 color: t.color,
+                look: t.look,
             };
             match &posed {
                 Some(p) => p.apply(&placed),

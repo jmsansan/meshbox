@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Material properties per palette key (#35): a `material PALETTE` block, apart from
+  the palette so that palette files shared with spritebox stay valid there, gives keys
+  `emissive=STRENGTH` (0 to 1000), `cutout`, `unlit`, `metallic=`, `roughness=` and
+  `double_sided`. A key the palette lacks, or a palette the file lacks, is
+  `unknown_name`; a key given twice is `duplicate_name`. A palette `from=` another
+  inherits its materials for the keys its own blocks leave out. `Material`,
+  `Palette::material` and `Palette::materials`.
+- The glb has one glTF material per distinct set of properties among a model's keys,
+  for opaque and translucent triangles apart, each primitive drawing one material's
+  triangles, all sampling the palette texture: `emissiveTexture` with
+  `KHR_materials_emissive_strength` past 1, `alphaMode: MASK` at 0.5 for `cutout`,
+  `KHR_materials_unlit` for `unlit`, and `doubleSided`. The extensions are listed in
+  `extensionsUsed`, never required. Documents without `material` blocks give the same
+  bytes as before.
+- The preview draws `emissive` and `unlit` keys unshaded, and `cutout` keys opaque
+  where their alpha is at least a half and not at all where it is less.
+
 ## 0.5.0 (2026-12-08)
 
 Rigid animation: pivots, keyframe clips and preview strips.
