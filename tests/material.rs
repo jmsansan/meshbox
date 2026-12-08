@@ -389,3 +389,15 @@ fn a_palette_file_with_materials_apart_stays_a_palette_file() {
     let doc = Document::parse("palette p\n  a #ffffff\n").unwrap();
     assert!(doc.palette("p").unwrap().materials().is_empty());
 }
+
+#[test]
+fn zero_glow_and_negative_zero_are_plain() {
+    let doc = Document::parse(
+        "palette p\n  a #ffffff\n  b #ffffff\nmaterial p\n  a emissive=0\n  b metallic=-0\n",
+    )
+    .unwrap();
+    let p = doc.palette("p").unwrap();
+    assert_eq!(p.material('a').unwrap().emissive(), None);
+    let metallic = p.material('b').unwrap().metallic().unwrap();
+    assert!(metallic == 0.0 && metallic.is_sign_positive());
+}

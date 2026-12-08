@@ -176,6 +176,10 @@ The glb has one glTF material for each distinct set of properties among the keys
 model draws, for its opaque and its translucent triangles apart, all sampling the
 palette texture, and each primitive draws the triangles of one material. Those
 extensions are used, never required, so a viewer without them still draws the model.
+A viewer that follows `KHR_materials_unlit` ignores emission, so `unlit` with
+`emissive=` draws as `unlit`; `emissive=0` is no glow at all. Translucent keys of
+different materials are separate primitives, so their blending order between
+primitives is the renderer's.
 The preview draws `emissive` and `unlit` keys with their own color whatever the
 light, and a `cutout` key opaque where its alpha is at least a half and not at all
 where it is less. A terrain's water keeps its own material.

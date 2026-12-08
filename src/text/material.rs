@@ -20,7 +20,8 @@ pub(super) struct MaterialDef<'a> {
 /// A number from 0 to `max`.
 fn amount(token: Token, max: f32, what: &str) -> Parsed<f32> {
     match decimal(token.text) {
-        Some(v) if (0.0..=max).contains(&v) => Ok(v),
+        // `-0` is 0, so that it names and writes as 0.
+        Some(v) if (0.0..=max).contains(&v) => Ok(v + 0.0),
         Some(_) => Err(token.error(
             ErrorCode::InvalidArgument,
             format!("{what} is 0 to {max}, not `{}`", token.text),
@@ -66,7 +67,9 @@ fn key_line<'a>(node: &Node<'a>) -> Parsed<(Token<'a>, char, Material)> {
         seen.push(name);
         match (name, value) {
             ("emissive", Some(v)) => {
-                material.emissive = Some(amount(v, MAX_EMISSIVE, "An emissive strength")?)
+                // No glow is no glow: `emissive=0` is the plain material.
+                let s = amount(v, MAX_EMISSIVE, "An emissive strength")?;
+                material.emissive = (s > 0.0).then_some(s);
             }
             ("metallic", Some(v)) => material.metallic = Some(amount(v, 1.0, "Metallic")?),
             ("roughness", Some(v)) => material.roughness = Some(amount(v, 1.0, "Roughness")?),
@@ -158,8 +161,17 @@ impl<'a> Parser<'a, '_> {
                         token.pos,
                         ErrorCode::DuplicateName,
                         format!(
-                            "Key `{key}` of palette `{}` already has a material, on line {}",
-                            def.palette.text, at.line
+                            "Key `{key}` of palette `{}` already has a material, on line {}{}",
+                            def.palette.text,
+                            at.line,
+                            if at.file == token.pos.file {
+                                String::new()
+                            } else {
+                                match self.names.get(at.file as usize).filter(|n| !n.is_empty()) {
+                                    Some(file) => format!(" of `{file}`"),
+                                    None => " of the text parsed".to_owned(),
+                                }
+                            }
                         ),
                     ));
                     continue;
