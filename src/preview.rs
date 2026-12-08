@@ -667,7 +667,7 @@ fn strip_triangles(
 }
 
 /// What the strips of a sheet may cost: the triangles their frames pose together, at
-/// most `max_triangles`, and each model's triangles, counted once.
+/// most `max_triangles` with the parts walked, and each model's cost, counted once.
 struct StripBudget {
     left: u64,
     counts: HashMap<Entry, Option<u64>>,
@@ -715,10 +715,15 @@ fn strip_pose(
     budget: &mut StripBudget,
     limits: &Limits,
 ) -> Result<()> {
-    let count = *budget
-        .counts
-        .entry(strip.entry)
-        .or_insert_with(|| model::triangle_count(doc, strip.entry, limits.max_triangles));
+    // A frame costs its triangles and the parts it walks: the glb's nodes, each of
+    // which it visits once.
+    let count = *budget.counts.entry(strip.entry).or_insert_with(|| {
+        let nodes = model::Graph::new(doc, &[strip.entry])
+            .ok()
+            .map(|g| g.node_count(strip.entry) as u64)?;
+        let triangles = model::triangle_count(doc, strip.entry, limits.max_triangles)?;
+        Some(triangles.saturating_add(nodes).saturating_add(1))
+    });
     let cost = count.map(|c| c.saturating_mul(strip.ticks.len() as u64));
     match cost {
         Some(cost) if cost <= budget.left => budget.left -= cost,
