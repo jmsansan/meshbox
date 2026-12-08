@@ -23,8 +23,8 @@ Usage:
       --model), palette.png, preview.png, scatter-<name>.glb for each scatter
       (without --model) and meshbox.json to <dir>. With
       --variants, render the --model generator grown from <n> seeds instead,
-      its preview a grid of them. The preview ends with a strip of frames for
-      each clip of a model it draws.
+      its preview a grid of them. Without --variants, the preview ends with a
+      strip of frames for each clip of a model it draws.
 
 <file> may be `-` for standard input; its imports are then read relative to
 the current directory.

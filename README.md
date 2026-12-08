@@ -365,11 +365,12 @@ about more than one axis at once or mixes stepped and linear turns. A turn faste
 together.
 
 The preview ends with a strip for each clip: its name, model, length and `loop` or
-`once` above the model's 3/4 view at 8 ticks spread over the clip, side by side in
+`once` above the model's 3/4 view at up to 8 ticks spread over the clip, side by side in
 one box, each under its tick (`Document::preview_clip` draws one alone).
 `PreviewOptions::frame_step` (`meshbox render --frame-step N`) draws every `N` ticks
 instead, at most 32 frames. A `loop` clip's strip stops before its length, which
-shows tick 0 again.
+shows tick 0 again. A sheet's strips pose at most `max_triangles` triangles together;
+a strip past that is drawn as its label alone, which says so.
 
 ### Derived models
 
@@ -929,7 +930,7 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>
   `N` seeds instead: a glb for each, `NAME_sSEED`, and a preview of their 3/4 views
   in a grid as near square as `N` makes, three by three for 9. `--pivots` marks
   each part's pivot with a cross in the preview. The preview ends with a strip of
-  frames for each clip of a model it draws, 8 spread over the clip, or every
+  frames for each clip of a model it draws, up to 8 spread over the clip, or every
   `--frame-step N` ticks (1 to 1048576), at most 32.
 - `<file>` may be `-` for standard input, whose imports are read relative to the
   current directory; a file's imports are read relative to the file.

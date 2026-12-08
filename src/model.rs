@@ -565,6 +565,23 @@ pub(crate) struct Tri {
     pub color: Color,
 }
 
+/// How many triangles [`triangles`] gives for `root`, counted model by model without
+/// keeping them: `None` past `max`, as there.
+pub(crate) fn triangle_count(doc: &Document, root: Entry, max: u64) -> Option<u64> {
+    let mut whole: HashMap<Entry, u64> = HashMap::new();
+    for e in postorder(doc, &[root]) {
+        let mut count = own_triangles(doc, e, max).map(|(o, c)| (o.len() + c.len()) as u64)?;
+        for u in uses(doc, e) {
+            count = count.saturating_add(whole[&u.model]);
+        }
+        if count > max {
+            return None;
+        }
+        whole.insert(e, count);
+    }
+    whole.get(&root).copied()
+}
+
 /// The triangles of the model of primitives `root`, the models it uses included, in
 /// its units: opaque, then translucent. `None` once there would be more than `max`,
 /// counted before any model's triangles are moved into another's, or once a point
@@ -853,7 +870,9 @@ impl Posed {
             let r = self.turn(d);
             [0, 1, 2].map(|i| (self.to[i] + r[i]) as f32)
         });
-        // Normals take the inverse scale; a mirroring scale turns the faces over.
+        // Normals take the inverse scale; a mirroring scale turns the faces over. A
+        // zero scale flattens the part: that axis drops from its normals, and a face
+        // the scale collapses keeps its own, as a glTF viewer draws it.
         let n = self.turn([0, 1, 2].map(|i| {
             let s = self.scale[i];
             if s == 0.0 {
@@ -884,16 +903,14 @@ impl Posed {
 /// The triangles of the model of primitives `root` in its units, as [`triangles`]
 /// gives them, with each pivoted part that `poses` names (by glb node name) moved as
 /// its pose says. `None` as for [`triangles`], and past [`MAX_NODES`] parts or uses
-/// nested more than [`MAX_POSED_DEPTH`] deep.
+/// nested more than [`MAX_POSED_DEPTH`] deep. Posing moves triangles and makes none,
+/// so there are as many as [`triangle_count`] counts, which callers check first.
 pub(crate) fn posed_triangles(
     doc: &Document,
     root: Entry,
     poses: &[crate::clip::Pose],
     max: u64,
 ) -> Option<(Vec<Tri>, Vec<Tri>)> {
-    // Counted first, as the unposed triangles are: posing moves triangles, and makes
-    // none.
-    triangles(doc, root, max)?;
     let name = doc.source(root).name().to_owned();
     // Every part visited is a glb node: at most [`MAX_NODES`] of them.
     let mut visits = 0usize;
@@ -1028,6 +1045,7 @@ mod posed_tests {
         let e = doc.find("chest").unwrap();
         let (o, _) = triangles(&doc, e, 1 << 20).unwrap();
         let poses = doc.sample("c", 0).unwrap();
+        assert_eq!(triangle_count(&doc, e, 1 << 20), Some(o.len() as u64));
         let (p, _) = posed_triangles(&doc, e, &poses, 1 << 20).unwrap();
         let (a, b) = (corners(&o), corners(&p));
         assert_eq!(a.len(), b.len());
@@ -1058,5 +1076,121 @@ mod posed_tests {
         );
         // Turned faces keep outward normals: the lid's top now faces the back, -Z.
         assert!(p.iter().any(|t| t.normal[2] < -0.99));
+    }
+
+    /// Column-major `a b`.
+    fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+        let mut out = [0.0; 16];
+        for c in 0..4 {
+            for r in 0..4 {
+                out[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+            }
+        }
+        out
+    }
+
+    /// glTF's `T R S`, column-major.
+    fn trs(p: &crate::clip::Pose) -> [f64; 16] {
+        let [x, y, z, w] = p.rotation.map(f64::from);
+        let r = [
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y + z * w),
+                2.0 * (x * z - y * w),
+            ],
+            [
+                2.0 * (x * y - z * w),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z + x * w),
+            ],
+            [
+                2.0 * (x * z + y * w),
+                2.0 * (y * z - x * w),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
+        ];
+        let s = p.scale.map(f64::from);
+        let t = p.translation.map(f64::from);
+        let mut m = [0.0; 16];
+        for c in 0..3 {
+            for row in 0..3 {
+                m[c * 4 + row] = r[c][row] * s[c];
+            }
+        }
+        m[12..15].copy_from_slice(&t);
+        m[15] = 1.0;
+        m
+    }
+
+    #[test]
+    fn the_posed_triangles_are_what_the_glb_tree_draws() {
+        // A pivot inside a used model of another unit and origin, a mirroring scale
+        // and a turn: the glb's nodes, posed by `sample`, draw the posed triangles.
+        let text = "palette p\n  w #6b4423\n\
+            model arm palette=p unit=0.5 origin=1,0,1\n  \
+              part bar box size=4x2x1 at=1,0,1 key=w\n  \
+              part claw wedge size=2x2x2 at=5,0,1 key=w pivot=0,1,0\n\
+            model robot palette=p unit=0.25 origin=0,0,0\n  \
+              part base box size=8x8x4 at=-4,0,-4 key=w\n  \
+              part arm use=arm at=0,4,0 rotate=0,90,0 pivot=0,0,0\n\
+            clip c model=robot once\n  \
+              arm rotate_z 0:0 6:30 ease=linear\n  \
+              arm/claw rotate_x 0:0 6:-45 ease=linear\n  \
+              arm/claw scale 0:1,1,1 6:-1,1,1\n  \
+              arm move 0:0,0,0 6:1,2,0 ease=linear\n";
+        let doc = Document::parse(text).unwrap();
+        let e = doc.find("robot").unwrap();
+        let poses = doc.sample("c", 6).unwrap();
+        let (o, _) = posed_triangles(&doc, e, &poses, 1 << 20).unwrap();
+        let (origin, unit) = placement(&doc, e);
+        let key = |p: [f64; 3]| p.map(|v| (v * 1000.0).round() as i64);
+        let mut posed: Vec<[i64; 3]> = o
+            .iter()
+            .flat_map(|t| t.corners)
+            .map(|q| key([0, 1, 2].map(|i| f64::from((q[i] - origin[i]) * unit))))
+            .collect();
+        let graph = Graph::new(&doc, &[e]).unwrap();
+        let tree = tree(&graph, e).unwrap();
+        let mut vertices = 0;
+        let built = build(
+            &doc,
+            &[e],
+            None,
+            &Limits::default(),
+            &mut vertices,
+            false,
+            true,
+        )
+        .unwrap();
+        let mut world: Vec<[f64; 16]> = Vec::new();
+        let mut drawn: Vec<[i64; 3]> = Vec::new();
+        for n in &tree.nodes {
+            let local = match poses.iter().find(|p| p.node == n.name) {
+                Some(p) => trs(p),
+                None => n.local().map(f64::from),
+            };
+            let m = match n.parent {
+                Some(parent) => mul(&world[parent], &local),
+                None => local,
+            };
+            world.push(m);
+            let (_, entry, piece) = &tree.parts[n.part];
+            let mesh = match piece {
+                MeshPart::Own => built.node_mesh(*entry),
+                MeshPart::Pivoted(i) => built.piece(*entry, *i),
+                MeshPart::Empty => continue,
+            };
+            for p in &mesh.positions {
+                let p = p.map(f64::from);
+                drawn.push(key([0, 1, 2].map(|r| {
+                    m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]
+                })));
+            }
+        }
+        posed.sort_unstable();
+        posed.dedup();
+        drawn.sort_unstable();
+        drawn.dedup();
+        assert_eq!(posed, drawn);
     }
 }

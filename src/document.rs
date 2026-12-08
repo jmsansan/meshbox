@@ -557,7 +557,7 @@ impl Document {
     /// The strip of the clip named `name` within `limits` (#34): its name, model,
     /// length and `loop` or `once` above its model's 3/4 view at each of its frames,
     /// side by side in one box, each under its tick. The frames are every
-    /// [`PreviewOptions::frame_step`] ticks from 0, or 8 spread over the clip, at most
+    /// [`PreviewOptions::frame_step`] ticks from 0, or up to 8 spread over the clip, at most
     /// 32; a `loop` clip's stop before its length, which shows tick 0 again. A sheet
     /// from [`Document::preview_with`] ends with the strip of each clip of a model it
     /// draws.

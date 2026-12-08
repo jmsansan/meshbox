@@ -1,7 +1,7 @@
 //! Animation strips in the preview (#34).
 mod common;
 
-use meshbox::{Document, ErrorCode, PreviewOptions, png};
+use meshbox::{Document, ErrorCode, Limits, PreviewOptions, png};
 
 const SHOWCASE: &str = include_str!("../examples/showcase.meshbox");
 
@@ -67,14 +67,65 @@ fn the_frames_move_as_the_clip_does() {
          clip open model=box once\n  lid rotate_x 0:0 8:-90 ease=linear\n",
     )
     .unwrap();
-    let still = d.preview_clip("still", &options_at(32, Some(8))).unwrap();
-    let open = d.preview_clip("open", &options_at(32, Some(8))).unwrap();
-    // Two frames each; the label differs, and the open lid's last frame does.
-    assert_ne!(still.pixels(), open.pixels());
-    // A clip that moves nothing draws the same frame at each tick: its two frames,
-    // side by side, match.
-    let one = d.preview_clip("still", &options_at(32, Some(9))).unwrap();
-    assert!(one.width() < still.width());
+    // Two frames, at ticks 0 and 8, wide enough at 32 pixels a voxel that the frames
+    // set the strip's width: the margin, two cells and the gap between them.
+    let frames = |name: &str| {
+        let image = d.preview_clip(name, &options_at(32, Some(8))).unwrap();
+        let cell = (image.width() - 2 * 8 - 8) / 2;
+        // Below the clip's label and each frame's tick.
+        let top = 8 + (7 + 4) * 2;
+        let region = |x0: u32| -> Vec<u8> {
+            let mut out = Vec::new();
+            for y in top..image.height() - 8 {
+                for x in x0..x0 + cell {
+                    let c = image.pixel(x, y).unwrap();
+                    out.extend([c.r, c.g, c.b, c.a]);
+                }
+            }
+            out
+        };
+        (region(8), region(8 + cell + 8))
+    };
+    let (first, last) = frames("still");
+    assert_eq!(
+        first, last,
+        "a clip that moves nothing draws the same frames"
+    );
+    let (open_first, open_last) = frames("open");
+    assert_ne!(open_first, open_last, "the lid turns");
+    // Its box holds the lid turned too, so its first frame is drawn smaller.
+    assert_ne!(first, open_first);
+}
+
+#[test]
+fn strips_pose_at_most_max_triangles_together() {
+    let text = "palette p\n  w #6b4423\nmodel box palette=p unit=1 origin=0,0,0\n  \
+        part base box size=4x4x2 at=-2,0,-2 key=w\n  \
+        part lid box size=4x4x1 at=-2,2,-2 key=w pivot=0,0,0\n\
+        clip a model=box once\n  lid rotate_x 0:0 8:-90 ease=linear\n\
+        clip b model=box once\n  lid rotate_x 0:0 8:-45 ease=linear\n";
+    let d = Document::parse(text).unwrap();
+    // 24 triangles: 8 frames a strip are 192.
+    let limits = |max_triangles| Limits {
+        max_triangles,
+        ..Limits::default()
+    };
+    let both = d
+        .preview_with(&PreviewOptions::default(), &limits(400))
+        .unwrap();
+    let one = d
+        .preview_with(&PreviewOptions::default(), &limits(300))
+        .unwrap();
+    // The second strip does not fit: its row is its label alone.
+    assert!(one.height() < both.height());
+    let e = d
+        .preview_clip_with("a", &PreviewOptions::default(), &limits(100))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded, "{e}");
+    assert!(
+        d.preview_clip_with("a", &PreviewOptions::default(), &limits(200))
+            .is_ok()
+    );
 }
 
 #[test]
