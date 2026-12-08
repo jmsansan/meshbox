@@ -105,13 +105,13 @@ fn strips_pose_at_most_max_triangles_together() {
         clip a model=box once\n  lid rotate_x 0:0 8:-90 ease=linear\n\
         clip b model=box once\n  lid rotate_x 0:0 8:-45 ease=linear\n";
     let d = Document::parse(text).unwrap();
-    // 24 triangles: 8 frames a strip are 192.
+    // 24 triangles and 2 parts walked (and the model): 8 frames a strip cost 216.
     let limits = |max_triangles| Limits {
         max_triangles,
         ..Limits::default()
     };
     let both = d
-        .preview_with(&PreviewOptions::default(), &limits(400))
+        .preview_with(&PreviewOptions::default(), &limits(450))
         .unwrap();
     let one = d
         .preview_with(&PreviewOptions::default(), &limits(300))
@@ -119,11 +119,11 @@ fn strips_pose_at_most_max_triangles_together() {
     // The second strip does not fit: its row is its label alone.
     assert!(one.height() < both.height());
     let e = d
-        .preview_clip_with("a", &PreviewOptions::default(), &limits(100))
+        .preview_clip_with("a", &PreviewOptions::default(), &limits(215))
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::LimitExceeded, "{e}");
     assert!(
-        d.preview_clip_with("a", &PreviewOptions::default(), &limits(200))
+        d.preview_clip_with("a", &PreviewOptions::default(), &limits(216))
             .is_ok()
     );
 }
