@@ -243,6 +243,7 @@ fn the_preview_marks_pivots_when_asked() {
     let marked = d
         .preview(&PreviewOptions {
             pivots: true,
+            frame_step: None,
             ..PreviewOptions::default()
         })
         .unwrap();

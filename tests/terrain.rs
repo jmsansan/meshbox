@@ -202,6 +202,7 @@ fn the_top_view_shows_the_paint_cell_by_cell() {
             scale,
             grid: false,
             pivots: false,
+            frame_step: None,
         })
         .unwrap();
     // The label, then the views: the front is 3 cells wide, the right 2, both flat.

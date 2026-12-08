@@ -808,3 +808,255 @@ pub(crate) fn pivots(doc: &Document, root: Entry) -> Vec<[f32; 3]> {
     out.truncate(MAX_NODES);
     out
 }
+
+/// How deeply [`posed_triangles`] follows uses, which it walks recursively.
+const MAX_POSED_DEPTH: usize = 256;
+
+/// A pivot node's pose in the units of the model whose part it is: the pivot `from`
+/// goes to `to`, turned by `rotation` and scaled by `scale` about it.
+struct Posed {
+    from: [f32; 3],
+    to: [f64; 3],
+    rotation: [f64; 4],
+    scale: [f64; 3],
+}
+
+impl Posed {
+    fn new(from: [f32; 3], pose: &crate::clip::Pose, origin: [f32; 3], unit: f32) -> Posed {
+        Posed {
+            from,
+            to: [0, 1, 2]
+                .map(|i| f64::from(pose.translation[i]) / f64::from(unit) + f64::from(origin[i])),
+            rotation: pose.rotation.map(f64::from),
+            scale: pose.scale.map(f64::from),
+        }
+    }
+
+    fn turn(&self, v: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, w] = self.rotation;
+        // v + 2w (q × v) + 2 q × (q × v), q the vector part.
+        let t = [
+            2.0 * (y * v[2] - z * v[1]),
+            2.0 * (z * v[0] - x * v[2]),
+            2.0 * (x * v[1] - y * v[0]),
+        ];
+        [
+            v[0] + w * t[0] + (y * t[2] - z * t[1]),
+            v[1] + w * t[1] + (z * t[0] - x * t[2]),
+            v[2] + w * t[2] + (x * t[1] - y * t[0]),
+        ]
+    }
+
+    fn apply(&self, t: &Tri) -> Tri {
+        let corners = t.corners.map(|q| {
+            let d = [0, 1, 2].map(|i| (f64::from(q[i]) - f64::from(self.from[i])) * self.scale[i]);
+            let r = self.turn(d);
+            [0, 1, 2].map(|i| (self.to[i] + r[i]) as f32)
+        });
+        // Normals take the inverse scale; a mirroring scale turns the faces over.
+        let n = self.turn([0, 1, 2].map(|i| {
+            let s = self.scale[i];
+            if s == 0.0 {
+                0.0
+            } else {
+                f64::from(t.normal[i]) / s
+            }
+        }));
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let normal = if length > 0.0 {
+            n.map(|v| (v / length) as f32)
+        } else {
+            t.normal
+        };
+        let flip = self.scale.iter().filter(|s| **s < 0.0).count() % 2 == 1;
+        Tri {
+            corners: if flip {
+                [corners[0], corners[2], corners[1]]
+            } else {
+                corners
+            },
+            normal,
+            color: t.color,
+        }
+    }
+}
+
+/// The triangles of the model of primitives `root` in its units, as [`triangles`]
+/// gives them, with each pivoted part that `poses` names (by glb node name) moved as
+/// its pose says. `None` as for [`triangles`], and past [`MAX_NODES`] parts or uses
+/// nested more than [`MAX_POSED_DEPTH`] deep.
+pub(crate) fn posed_triangles(
+    doc: &Document,
+    root: Entry,
+    poses: &[crate::clip::Pose],
+    max: u64,
+) -> Option<(Vec<Tri>, Vec<Tri>)> {
+    // Counted first, as the unposed triangles are: posing moves triangles, and makes
+    // none.
+    triangles(doc, root, max)?;
+    let name = doc.source(root).name().to_owned();
+    // Every part visited is a glb node: at most [`MAX_NODES`] of them.
+    let mut visits = 0usize;
+    walk_posed(doc, root, &name, poses, max, &mut visits, 0)
+}
+
+fn walk_posed(
+    doc: &Document,
+    e: Entry,
+    path: &str,
+    poses: &[crate::clip::Pose],
+    max: u64,
+    visits: &mut usize,
+    depth: usize,
+) -> Option<(Vec<Tri>, Vec<Tri>)> {
+    *visits += 1;
+    if *visits > MAX_NODES || depth > MAX_POSED_DEPTH {
+        return None;
+    }
+    let pose_of = |name: &str| poses.iter().find(|p| p.node == name);
+    let Source::Shapes(m) = doc.source(e) else {
+        return own_triangles(doc, e, max);
+    };
+    let palette = &doc.palettes[m.palette];
+    let (origin, unit) = (m.origin, m.unit);
+    let lit = |part: &ShapeModel| -> Option<(Vec<Tri>, Vec<Tri>)> {
+        let (o, c) = primitive::triangles(part, palette, max)?;
+        let color = |key: u16| {
+            let key = part.keys[key as usize];
+            palette
+                .keys
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(Color::TRANSPARENT, |&(_, c)| c)
+        };
+        let list = |l: Vec<primitive::Triangle>| -> Vec<Tri> {
+            l.into_iter()
+                .map(|t| Tri {
+                    corners: t.corners,
+                    normal: t.normal,
+                    color: color(t.key),
+                })
+                .collect()
+        };
+        Some((list(o), list(c)))
+    };
+    // The shapes no pose moves, then each moved shape alone.
+    let moved: Vec<(usize, Posed)> = m
+        .pivots
+        .iter()
+        .filter_map(|p| {
+            let pose = pose_of(&format!("{path}/{}", p.name))?;
+            Some((p.shape, Posed::new(p.point, pose, origin, unit)))
+        })
+        .collect();
+    let still = ShapeModel {
+        shapes: (0..m.shapes.len())
+            .filter(|i| !moved.iter().any(|(s, _)| s == i))
+            .map(|i| m.shapes[i].clone())
+            .collect(),
+        uses: Vec::new(),
+        pivots: Vec::new(),
+        ..m.clone()
+    };
+    let (mut opaque, mut clear) = lit(&still)?;
+    for (shape, posed) in &moved {
+        let piece = ShapeModel {
+            shapes: vec![m.shapes[*shape].clone()],
+            uses: Vec::new(),
+            pivots: Vec::new(),
+            ..m.clone()
+        };
+        let (o, c) = lit(&piece)?;
+        opaque.extend(o.iter().map(|t| posed.apply(t)));
+        clear.extend(c.iter().map(|t| posed.apply(t)));
+    }
+    for u in &m.uses {
+        let child = format!("{path}/{}", u.name);
+        let (co, cc) = walk_posed(doc, u.model, &child, poses, max, visits, depth + 1)?;
+        let (o, k) = placement(doc, u.model);
+        let k = k / unit;
+        let posed = u
+            .pivot
+            .and_then(|point| Some(Posed::new(point, pose_of(&child)?, origin, unit)));
+        let place = |t: &Tri| {
+            let corners = t.corners.map(|q| {
+                let local = [0, 1, 2].map(|i| (q[i] - o[i]) * k);
+                let v = u.transform.apply(local);
+                [u.at[0] + v[0], u.at[1] + v[1], u.at[2] + v[2]]
+            });
+            let placed = Tri {
+                corners: if u.transform.flip {
+                    [corners[0], corners[2], corners[1]]
+                } else {
+                    corners
+                },
+                normal: u.transform.apply_normal(t.normal),
+                color: t.color,
+            };
+            match &posed {
+                Some(p) => p.apply(&placed),
+                None => placed,
+            }
+        };
+        let kept = |t: &Tri| !primitive::collapsed(t.corners);
+        opaque.extend(co.iter().map(place).filter(kept));
+        clear.extend(cc.iter().map(place).filter(kept));
+    }
+    let finite = |t: &Tri| t.corners.iter().flatten().all(|v| v.is_finite());
+    opaque
+        .iter()
+        .chain(&clear)
+        .all(finite)
+        .then_some((opaque, clear))
+}
+
+#[cfg(test)]
+mod posed_tests {
+    use super::*;
+
+    const TEXT: &str = "palette p\n  w #6b4423\nmodel lid palette=p unit=1 origin=0,0,0\n  box size=4x4x1 at=-2,0,-2 key=w\nmodel chest palette=p unit=1 origin=0,0,0\n  part base box size=4x4x2 at=-2,0,-2 key=w\n  part lid use=lid at=0,2,0 pivot=0,0,-2\n  part knob box size=1x1x1 at=-0.5,1,2 key=w pivot=0.5,0,0\nclip c model=chest once\n  lid rotate_x 0:0 4:-90 ease=linear\n  knob move 0:0,0,0 4:0,3,0 ease=linear\n";
+
+    fn corners(list: &[Tri]) -> Vec<[[f32; 3]; 3]> {
+        let mut out: Vec<_> = list.iter().map(|t| t.corners).collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out
+    }
+
+    #[test]
+    fn at_rest_the_posed_triangles_are_the_model_s() {
+        let doc = Document::parse(TEXT).unwrap();
+        let e = doc.find("chest").unwrap();
+        let (o, _) = triangles(&doc, e, 1 << 20).unwrap();
+        let poses = doc.sample("c", 0).unwrap();
+        let (p, _) = posed_triangles(&doc, e, &poses, 1 << 20).unwrap();
+        let (a, b) = (corners(&o), corners(&p));
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            for (u, v) in x.iter().flatten().zip(y.iter().flatten()) {
+                assert!((u - v).abs() < 1e-5, "{x:?} {y:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pose_moves_its_part_about_its_pivot() {
+        let doc = Document::parse(TEXT).unwrap();
+        let e = doc.find("chest").unwrap();
+        let poses = doc.sample("c", 4).unwrap();
+        let (p, _) = posed_triangles(&doc, e, &poses, 1 << 20).unwrap();
+        let top = p
+            .iter()
+            .flat_map(|t| t.corners)
+            .fold(f32::MIN, |m, c| m.max(c[1]));
+        // The lid, turned up about its back edge at y 2, z -2, reaches 4 units up.
+        assert!((top - 6.0).abs() < 1e-4, "{top}");
+        // The knob, moved 3 up, sits at y 4..5 and z 2..3.
+        assert!(
+            p.iter()
+                .flat_map(|t| t.corners)
+                .any(|c| (c[1] - 5.0).abs() < 1e-5 && (c[2] - 3.0).abs() < 1e-5)
+        );
+        // Turned faces keep outward normals: the lid's top now faces the back, -Z.
+        assert!(p.iter().any(|t| t.normal[2] < -0.99));
+    }
+}

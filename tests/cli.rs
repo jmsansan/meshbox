@@ -874,6 +874,7 @@ fn render_variants_writes_a_grid_of_seeds() {
                 scale: 2,
                 grid: true,
                 pivots: false,
+                frame_step: None,
             },
             &meshbox::Limits::default(),
         )
@@ -970,4 +971,49 @@ fn render_marks_pivots_and_lists_them() {
         status(&meshbox(&["check", file.to_str().unwrap(), "--pivots"])),
         2
     );
+}
+
+#[test]
+fn render_draws_clip_strips_every_frame_step() {
+    let d = dir("strips");
+    let file = d.join("chest.meshbox");
+    std::fs::write(
+        &file,
+        "palette p\n  w #6b4423\nmodel lid palette=p unit=1 origin=0,0,0\n  box size=4x4x1 key=w\nmodel chest palette=p unit=1 origin=0,0,0\n  box size=4x4x3 at=-2,0,-2 key=w\n  part lid use=lid at=0,3,0 pivot=0,0,-2\nclip open model=chest once\n  lid rotate_x 0:0 16:-90 ease=linear\n",
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let render = |out: &str, extra: &[&str]| {
+        let out = d.join(out);
+        let mut args = vec!["render", file, "--out", out.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let output = meshbox(&args);
+        assert_eq!(
+            status(&output),
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        common::decode_png(&std::fs::read(out.join("preview.png")).unwrap())
+    };
+    let spread = render("spread", &[]);
+    let two = render("two", &["--frame-step", "8"]);
+    // Every 8 ticks: three frames, 0, 8 and 16, against 8 spread over the clip.
+    assert!(two.width < spread.width);
+    // The glb has the clip as an animation.
+    let glb = std::fs::read(d.join("spread").join("model-chest.glb")).unwrap();
+    assert!(common::glb_json(&glb).contains("\"animations\""));
+    for bad in ["0", "1048577", "x"] {
+        let out = d.join("bad");
+        let output = meshbox(&[
+            "render",
+            file,
+            "--out",
+            out.to_str().unwrap(),
+            "--frame-step",
+            bad,
+        ]);
+        assert_eq!(status(&output), 2, "--frame-step {bad}");
+    }
+    assert_eq!(status(&meshbox(&["check", file, "--frame-step", "4"])), 2);
 }

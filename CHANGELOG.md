@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-08)
+
+Rigid animation: pivots, keyframe clips and preview strips.
 
 - Pivots and the node hierarchy (#38): `pivot=x,y,z` on a named part, an offset
   from its place in the model's units, is the point it turns about. A pivoted part
@@ -28,6 +30,15 @@
   once). Unknown parts, parts without `pivot=` and keys out of order are errors at
   their place, and so is a turn faster than 90 degrees a tick; keys are bounded (4096 a
   track, 256 tracks a clip, ticks up to 2^20, 2^20 glTF keys for a document's clips).
+- Animation strips (#34): the preview ends with a row per clip of a model it draws,
+  its model's 3/4 view at 8 ticks spread over the clip (or every
+  `PreviewOptions::frame_step` ticks, `meshbox render --frame-step N`, at most 32
+  frames), side by side in one box, each under its tick. `Document::preview_clip`
+  and `Document::preview_clip_with` draw one strip alone. `PreviewOptions` gains
+  `frame_step` (a struct literal needs it, or `..PreviewOptions::default()`).
+- The showcase gains a chest of primitives whose lid opens and a windmill whose sails
+  turn, with their clips; its preview ends with their strips, and their glb files
+  pass the Khronos glTF Validator without errors or warnings.
 
 ## 0.4.0 (2026-12-07)
 

@@ -21,7 +21,7 @@ platform.
 has its own PNG encoder, JSON and glTF writers, and software rasterizer, and it builds
 for `wasm32-unknown-unknown`.
 
-![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest, a meadow, an oak, a shrub and a boulder, each from the front, the right, the top and a 3/4 view, then the meadow with its forest of oaks, shrubs and boulders](docs/showcase-preview.png)
+![The showcase: a toadstool, a treasure chest, a fence post, a well, a fence, a barrel, a cottage, a frosty chest, a chest with a hinged lid, a windmill, a meadow, an oak, a shrub and a boulder, each from the front, the right, the top and a 3/4 view, then the meadow with its forest of oaks, shrubs and boulders, then strips of the chest opening and the windmill turning](docs/showcase-preview.png)
 
 The [showcase](examples/showcase.meshbox): props for a small forest game, the ground they stand on and
 its forest, as `meshbox render` draws them. Three are voxels; the well and the cottage are made of
@@ -32,8 +32,12 @@ seeded noise hills, a plot flattened for the cottage, a sand path up to it, a po
 in a hollow, dithered borders between its keys, and a glb in 16-cell chunks with
 its heights for a physics engine. The oak, the shrub and the boulder are grown from
 seeds, and a scatter places four oak variants, three shrub variants and turned,
-scaled boulders over the meadow, off the path and out of the pond: the last row is
-that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once.
+scaled boulders over the meadow, off the path and out of the pond: the row after the
+models is
+that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once. A
+chest of primitives swings its lid open on a pivot at its back edge, and a windmill's sails
+turn on theirs: two clips, exported as glTF animations, drawn in the last two rows as
+strips of frames.
 
 ## Capabilities
 
@@ -58,7 +62,7 @@ that scene, and `scatter-forest.glb` draws it as GPU instances, each mesh once.
 | Seeded tree generator with variants | Available |
 | Seeded rock and bush generators | Available |
 | Scattering over terrain as instances | Available |
-| Rigid animation with pivots and clips | Planned (0.5) |
+| Rigid animation with pivots and clips, glTF animation and preview strips | Available |
 | Materials and game-ready vertex data | Planned (0.6) |
 
 ## Install
@@ -359,6 +363,13 @@ glTF's spherical interpolation follows the clip, and every tick when a node turn
 about more than one axis at once or mixes stepped and linear turns. A turn faster than
 90 degrees a tick is an error, and a document's clips make at most 1,048,576 keys
 together.
+
+The preview ends with a strip for each clip: its name, model, length and `loop` or
+`once` above the model's 3/4 view at 8 ticks spread over the clip, side by side in
+one box, each under its tick (`Document::preview_clip` draws one alone).
+`PreviewOptions::frame_step` (`meshbox render --frame-step N`) draws every `N` ticks
+instead, at most 32 frames. A `loop` clip's strip stops before its length, which
+shows tick 0 again.
 
 ### Derived models
 
@@ -842,7 +853,9 @@ imports (or 256, whichever is less).
   models, a row per scatter draws its scene: a 3/4 view of the terrain with every
   instance on it (`Document::preview_scatter` alone), `scale` pixels a terrain cell;
   a scene's triangles, every instance's counted, are within `max_triangles`, or the
-  sheet draws its terrain alone and says so.
+  sheet draws its terrain alone and says so. Last, a row per clip draws its strip:
+  the 3/4 view of its model at each of its frames, under its tick
+  (`Document::preview_clip` alone).
 
 ## Writing models with an assistant
 
@@ -890,7 +903,7 @@ glb files from text compiled into the program and builds for
 
 ```text
 meshbox check <file> [--json]
-meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>] [--pivots] [--json]
+meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>] [--pivots] [--frame-step <n>] [--json]
 ```
 
 - `check` prints each diagnostic as `file:line:column: error[code]: message` on
@@ -915,7 +928,9 @@ meshbox render <file> --out <dir> [--scale <n>] [--model <name>] [--variants <n>
   `--variants N` (1 to 256, with `--model`) renders the generated model grown from
   `N` seeds instead: a glb for each, `NAME_sSEED`, and a preview of their 3/4 views
   in a grid as near square as `N` makes, three by three for 9. `--pivots` marks
-  each part's pivot with a cross in the preview.
+  each part's pivot with a cross in the preview. The preview ends with a strip of
+  frames for each clip of a model it draws, 8 spread over the clip, or every
+  `--frame-step N` ticks (1 to 1048576), at most 32.
 - `<file>` may be `-` for standard input, whose imports are read relative to the
   current directory; a file's imports are read relative to the file.
 - Exit statuses: 0 success; 1 the file has errors, or what is asked of it cannot be

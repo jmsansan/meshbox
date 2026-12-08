@@ -6,6 +6,7 @@
 //! meet, at a T-junction too, leave no crack, and the model's origin and unit do not
 //! change a pixel.
 
+use crate::clip::Clip;
 use crate::document::{Document, Entry, Source};
 use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
@@ -26,6 +27,9 @@ pub struct PreviewOptions {
     pub grid: bool,
     /// A small cross at each part's pivot (#38), in every view (default off).
     pub pivots: bool,
+    /// Ticks between the frames of a clip's strip (#34), 1 to 1048576; `None` (the
+    /// default) spreads 8 frames over the clip.
+    pub frame_step: Option<u32>,
 }
 
 impl Default for PreviewOptions {
@@ -34,6 +38,7 @@ impl Default for PreviewOptions {
             scale: 8,
             grid: true,
             pivots: false,
+            frame_step: None,
         }
     }
 }
@@ -414,6 +419,12 @@ pub(crate) fn check_scale(options: &PreviewOptions) -> Result<()> {
             format!("A preview's scale is 1 to 32, not {}", options.scale),
         ));
     }
+    if let Some(step) = options.frame_step.filter(|s| !(1..=1 << 20).contains(s)) {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            format!("A strip's frame step is 1 to 1048576 ticks, not {step}"),
+        ));
+    }
     Ok(())
 }
 
@@ -456,7 +467,24 @@ pub(crate) fn sheet(
         height = height.saturating_add(row_height.saturating_add(ROW_GAP));
         scene_rows.push((scene, frame, row_height));
     }
-    let height = if rows.is_empty() && scene_rows.is_empty() {
+    // A strip for each clip of a model drawn, after the scenes.
+    let mut strip_rows = Vec::new();
+    for clip in doc.clips() {
+        let drawn = doc.find(clip.model()).is_ok_and(|e| models.contains(&e));
+        if !drawn {
+            continue;
+        }
+        let strip = strip(doc, clip, options, limits)?;
+        let frame = strip_frame(&strip, options);
+        limits.check_image(frame.width, frame.height)?;
+        let (w, h) = strip_size(&strip, &frame);
+        let row_width = w.max(label_font::width(&strip.label));
+        let row_height = (label_font::HEIGHT + LABEL_GAP).saturating_add(h);
+        width = width.max(row_width.saturating_add(2 * MARGIN));
+        height = height.saturating_add(row_height.saturating_add(ROW_GAP));
+        strip_rows.push((strip, frame, row_height));
+    }
+    let height = if rows.is_empty() && scene_rows.is_empty() && strip_rows.is_empty() {
         2 * MARGIN
     } else {
         height - ROW_GAP + MARGIN
@@ -479,6 +507,17 @@ pub(crate) fn sheet(
     for (scene, frame, row_height) in scene_rows {
         label_font::draw(&mut sheet, MARGIN, y, &scene.label, LABEL);
         let image = scene_view(doc, scene, &frame, limits)?;
+        copy(
+            &mut sheet,
+            &image,
+            MARGIN,
+            y + label_font::HEIGHT + LABEL_GAP,
+        );
+        y += row_height + ROW_GAP;
+    }
+    for (strip, frame, row_height) in strip_rows {
+        label_font::draw(&mut sheet, MARGIN, y, &strip.label, LABEL);
+        let image = strip_image(doc, &strip, &frame, limits)?;
         copy(
             &mut sheet,
             &image,
@@ -572,6 +611,174 @@ fn copy(sheet: &mut Image, view: &Image, x: u32, y: u32) {
             }
         }
     }
+}
+
+/// The most frames a clip's strip draws.
+pub(crate) const MAX_FRAMES: usize = 32;
+
+/// The ticks a clip's strip draws: every `frame_step` ticks from 0, or 8 frames
+/// spread over the clip. A `once` clip's strip ends on its last tick; a `loop`
+/// clip's stops before its length, which shows tick 0 again. At most
+/// [`MAX_FRAMES`].
+pub(crate) fn strip_ticks(clip: &Clip, frame_step: Option<u32>) -> Vec<u32> {
+    let length = clip.length();
+    let end = if clip.looping() {
+        length.saturating_sub(1)
+    } else {
+        length
+    };
+    let mut ticks: Vec<u32> = match frame_step {
+        Some(step) => (0..=end)
+            .step_by(step.max(1) as usize)
+            .take(MAX_FRAMES)
+            .collect(),
+        None => {
+            let parts = if clip.looping() { 8 } else { 7 };
+            (0..8u64)
+                .map(|i| (i * u64::from(length) / parts) as u32)
+                .filter(|&t| t <= end)
+                .collect()
+        }
+    };
+    ticks.dedup();
+    ticks
+}
+
+/// A clip's strip planned: its label, model and ticks, and the box around the model at
+/// every tick drawn, in the model's units.
+pub(crate) struct Strip<'a> {
+    clip: &'a Clip,
+    entry: Entry,
+    label: String,
+    ticks: Vec<u32>,
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+/// The posed triangles of `strip`'s model at `tick`.
+fn strip_triangles(
+    doc: &Document,
+    clip: &Clip,
+    entry: Entry,
+    tick: u32,
+    limits: &Limits,
+) -> Result<(Vec<Tri>, Vec<Tri>)> {
+    model::posed_triangles(
+        doc,
+        entry,
+        &clip.sample(u64::from(tick)),
+        limits.max_triangles,
+    )
+    .ok_or_else(|| too_many(clip.model(), limits))
+}
+
+/// Plans the strip of `clip`: its ticks, and its box from the model's triangles at
+/// each.
+pub(crate) fn strip<'a>(
+    doc: &'a Document,
+    clip: &'a Clip,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Strip<'a>> {
+    let entry = doc.find(clip.model())?;
+    let ticks = strip_ticks(clip, options.frame_step);
+    let row = row(doc, entry);
+    let (mut min, mut max) = (row.min, row.max);
+    for &tick in &ticks {
+        let (o, c) = strip_triangles(doc, clip, entry, tick, limits)?;
+        for p in o.iter().chain(&c).flat_map(|t| t.corners) {
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+    }
+    let label = format!(
+        "{} {} {} ticks {}",
+        clip.name(),
+        clip.model(),
+        clip.length(),
+        if clip.looping() { "loop" } else { "once" }
+    );
+    Ok(Strip {
+        clip,
+        entry,
+        label,
+        ticks,
+        min,
+        max,
+    })
+}
+
+/// The width and height of `strip`'s frames drawn side by side, each under its tick.
+fn strip_size(strip: &Strip, frame: &Frame) -> (u32, u32) {
+    let n = strip.ticks.len() as u32;
+    let width = frame
+        .width
+        .saturating_mul(n)
+        .saturating_add(GAP * n.saturating_sub(1));
+    (
+        width.max(1),
+        (label_font::HEIGHT + LABEL_GAP).saturating_add(frame.height),
+    )
+}
+
+/// `strip`'s frames: its model's 3/4 view at each tick, side by side in one box, each
+/// under its tick.
+fn strip_image(doc: &Document, strip: &Strip, frame: &Frame, limits: &Limits) -> Result<Image> {
+    let (width, height) = strip_size(strip, frame);
+    limits.check_image(width, height)?;
+    let mut image = Image::new_with(width, height, limits)?;
+    image.fill_rect(0, 0, width, height, BACKGROUND);
+    let mut x = 0;
+    for &tick in &strip.ticks {
+        label_font::draw(&mut image, x, 0, &tick.to_string(), LABEL);
+        let (o, c) = strip_triangles(doc, strip.clip, strip.entry, tick, limits)?;
+        let view = render(
+            frame,
+            &shape_triangles(frame, &o),
+            &shape_triangles(frame, &c),
+            limits,
+        )?;
+        copy(&mut image, &view, x, label_font::HEIGHT + LABEL_GAP);
+        x += frame.width + GAP;
+    }
+    Ok(image)
+}
+
+fn strip_frame(strip: &Strip, options: &PreviewOptions) -> Frame {
+    Frame::new(View::Iso, strip.min, strip.max, options.scale)
+}
+
+/// The strip of `clip` alone: its label above its frames.
+pub(crate) fn clip_sheet(
+    doc: &Document,
+    clip: &Clip,
+    options: &PreviewOptions,
+    limits: &Limits,
+) -> Result<Image> {
+    check_scale(options)?;
+    let strip = strip(doc, clip, options, limits)?;
+    let frame = strip_frame(&strip, options);
+    limits.check_image(frame.width, frame.height)?;
+    let (w, h) = strip_size(&strip, &frame);
+    let width = w
+        .max(label_font::width(&strip.label))
+        .saturating_add(2 * MARGIN);
+    let height = (label_font::HEIGHT + LABEL_GAP)
+        .saturating_add(h)
+        .saturating_add(2 * MARGIN);
+    let mut sheet = Image::new_with(width, height, limits)?;
+    sheet.fill_rect(0, 0, width, height, BACKGROUND);
+    label_font::draw(&mut sheet, MARGIN, MARGIN, &strip.label, LABEL);
+    let image = strip_image(doc, &strip, &frame, limits)?;
+    copy(
+        &mut sheet,
+        &image,
+        MARGIN,
+        MARGIN + label_font::HEIGHT + LABEL_GAP,
+    );
+    Ok(sheet)
 }
 
 /// A scatter's scene planned: its label and box in the terrain's units, and whether

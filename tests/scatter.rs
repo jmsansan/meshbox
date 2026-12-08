@@ -475,6 +475,7 @@ fn the_scene_draws_the_terrain_and_its_instances() {
         scale: 2,
         grid: true,
         pivots: false,
+        frame_step: None,
     };
     let scene = d.preview_scatter("forest", &options).unwrap();
     // The same view without instances is the terrain alone: the instances change it.
@@ -516,6 +517,7 @@ fn a_scene_over_the_limit_draws_its_terrain_alone_in_the_sheet() {
         scale: 2,
         grid: true,
         pivots: false,
+        frame_step: None,
     };
     let ground = d.mesh("meadow").unwrap().indices.len() as u64 / 3;
     let oak = d.mesh("oak").unwrap().indices.len() as u64 / 3;
@@ -538,6 +540,7 @@ fn a_scene_over_the_limit_draws_its_terrain_alone_in_the_sheet() {
         scale: 0,
         grid: true,
         pivots: false,
+        frame_step: None,
     };
     assert_eq!(
         d.preview_scatter("forest", &bad).unwrap_err().code,

@@ -147,6 +147,7 @@ terrain meadow 16x16 palette=p key=g
             scale: 4,
             grid: false,
             pivots: false,
+            frame_step: None,
         })
         .unwrap();
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -263,6 +264,7 @@ fn review_of_26_order_surface_falloff_and_bounds() {
             scale: 4,
             grid: false,
             pivots: false,
+            frame_step: None,
         })
         .unwrap();
     // The front view is as tall as the water is high: 10 cells at 4 pixels.
