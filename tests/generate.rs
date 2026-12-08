@@ -261,7 +261,7 @@ fn errors_name_their_place() {
         (ErrorCode::InvalidArgument, 1, 39)
     );
     assert_eq!(
-        error("bush b palette=forest size=4x4x4 keys=g wind=3\n"),
+        error("bush b palette=forest size=4x4x4 keys=g sway=3\n"),
         (ErrorCode::Syntax, 1, 41)
     );
     assert_eq!(

@@ -14,6 +14,7 @@ use crate::material::Look;
 use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
 use crate::palette::Palette;
+use crate::raster::FULL;
 use crate::raster::{Canvas, SUBPIXEL, Vertex, blend};
 use crate::scatter::Scatter;
 use crate::terrain;
@@ -190,8 +191,13 @@ fn lit(color: Color, diffuse: f32) -> Color {
     Color::rgba(lit(color.r), lit(color.g), lit(color.b), color.a)
 }
 
-/// A triangle in units with its lit color.
-type Lit = ([[f32; 3]; 3], Color);
+/// A triangle in units with its lit color, and the shade of ambient occlusion at each
+/// corner in 1/256 (#36).
+type Lit = ([[f32; 3]; 3], Color, [u16; 3]);
+
+/// How much of the light an occlusion level, 0 to 3, leaves in the preview, in 1/256:
+/// from 55% in a crease to all of it in the open.
+const AO_SHADE: [u16; 4] = [141, 179, 218, FULL];
 
 /// A view's triangles, lit: the opaque ones and the translucent ones.
 #[derive(Default)]
@@ -205,6 +211,9 @@ impl Sides {
     /// reaches, drawn as its key's material shows (#35): a glowing key with its own
     /// color, unshaded, and a cutout key opaque where its alpha is at least half (as
     /// glTF's mask at 0.5) and not at all where it is less.
+    /// Ambient occlusion `ao` (levels 0 to 3 at each corner) darkens it but for a
+    /// glowing key.
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         corners: [[f32; 3]; 3],
@@ -212,8 +221,14 @@ impl Sides {
         light: f32,
         look: Look,
         translucent: bool,
+        ao: [u8; 3],
     ) {
         let mut color = if look.glow { color } else { lit(color, light) };
+        let shade = if look.glow {
+            [FULL; 3]
+        } else {
+            ao.map(|l| AO_SHADE[l.min(3) as usize])
+        };
         let mut translucent = translucent;
         if look.cutout {
             if color.a < 128 {
@@ -223,16 +238,23 @@ impl Sides {
             translucent = false;
         }
         if translucent {
-            self.clear.push((corners, color));
+            self.clear.push((corners, color, shade));
         } else {
-            self.opaque.push((corners, color));
+            self.opaque.push((corners, color, shade));
         }
     }
 
     /// Adds the triangles of `tris` that face `frame`'s camera.
     fn triangles(&mut self, frame: &Frame, tris: &[Tri], translucent: bool) {
         for t in tris.iter().filter(|t| frame.facing(t.normal)) {
-            self.push(t.corners, t.color, diffuse(t.normal), t.look, translucent);
+            self.push(
+                t.corners,
+                t.color,
+                diffuse(t.normal),
+                t.look,
+                translucent,
+                t.ao,
+            );
         }
     }
 
@@ -249,8 +271,16 @@ impl Sides {
             let mut n = [0.0; 3];
             n[q.axis] = if q.positive { 1.0 } else { -1.0 };
             let v = q.corners.map(|c| c.map(|v| v as f32));
-            self.push([v[0], v[1], v[2]], c, diffuse(n), look, translucent);
-            self.push([v[0], v[2], v[3]], c, diffuse(n), look, translucent);
+            for t in q.triangles() {
+                self.push(
+                    t.map(|k| v[k]),
+                    c,
+                    diffuse(n),
+                    look,
+                    translucent,
+                    t.map(|k| q.ao[k]),
+                );
+            }
         }
     }
 
@@ -274,8 +304,8 @@ fn render(frame: &Frame, opaque: &[Lit], clear: &[Lit], limits: &Limits) -> Resu
             ),
         )
     })?;
-    for (t, color) in opaque {
-        canvas.opaque(t.map(|c| frame.vertex(c)), *color);
+    for (t, color, shade) in opaque {
+        canvas.opaque(t.map(|c| frame.vertex(c)), *color, *shade);
     }
     // Translucent layers are bounded like the pixels of an image, and never past what
     // the platform can allocate, so that deep stacks of glass cannot exhaust memory.
@@ -283,10 +313,11 @@ fn render(frame: &Frame, opaque: &[Lit], clear: &[Lit], limits: &Limits) -> Resu
         .unwrap_or(usize::MAX)
         .min(isize::MAX as usize / (2 * std::mem::size_of::<crate::raster::Fragment>()));
     let mut fragments = Vec::new();
-    for (t, color) in clear {
+    for (t, color, shade) in clear {
         if !canvas.fragments(
             t.map(|c| frame.vertex(c)),
             *color,
+            *shade,
             &mut fragments,
             max_fragments,
         ) {
@@ -1001,6 +1032,7 @@ fn visit_scene(
                 normal: turn(t.normal),
                 color: t.color,
                 look: t.look,
+                ao: t.ao,
             };
             o.iter().for_each(|t| f(&place(t), false));
             c.iter().for_each(|t| f(&place(t), true));
@@ -1077,7 +1109,14 @@ fn scene_view(doc: &Document, scene: &Scene, frame: &Frame, limits: &Limits) -> 
         scene.instances,
         &mut |t, translucent| {
             if frame.facing(t.normal) {
-                sides.push(t.corners, t.color, diffuse(t.normal), t.look, translucent);
+                sides.push(
+                    t.corners,
+                    t.color,
+                    diffuse(t.normal),
+                    t.look,
+                    translucent,
+                    t.ao,
+                );
             }
         },
     )?;

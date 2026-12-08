@@ -18,6 +18,17 @@
   bytes as before.
 - The preview draws `emissive` and `unlit` keys unshaded, and `cutout` keys opaque
   where their alpha is at least a half and not at all where it is less.
+- Baked voxel ambient occlusion (#36): `ao=on` on a voxel model, a tree or a bush
+  gives each face corner the classic occlusion level from its two side neighbors and
+  its diagonal one, as `Mesh::ao` (0 to 1) and the glb attribute `_AO`. Faces
+  merge only where the occlusion lets the rectangle stay exact, and quads split along
+  their darker diagonal. The preview shades by it.
+- A foliage wind weight (#36): `wind=W` on a tree's `leaves`, a bush or a
+  primitive gives `Mesh::wind` and the glb attribute `_WIND`, 0 at the bottom of
+  the swaying voxels or shape to `W` at their top. Composed models fill the
+  attributes for parts without them. Models without `ao=` or `wind=` give the same
+  bytes as before.
+- `Mesh` has two new public fields, `ao` and `wind`.
 
 ## 0.5.0 (2026-12-08)
 

@@ -1,7 +1,8 @@
 //! Binary glTF 2.0 (`.glb`), written with the crate's own JSON.
 //!
 //! One scene with a node per model at its origin, and a mesh per model with
-//! POSITION, NORMAL, TEXCOORD_0 and `u32` indices. A part that uses another model is
+//! POSITION, NORMAL, TEXCOORD_0, `_AO` and `_WIND` where a model has them (#36), and
+//! `u32` indices. A part that uses another model is
 //! a child node with its own matrix that refers to that model's mesh, written once
 //! however many nodes share it. One opaque material samples the palette
 //! texture, embedded as PNG, with nearest filtering and clamped edges; translucent
@@ -305,8 +306,18 @@ pub(crate) fn glb_tree(
                 Some(ARRAY_BUFFER),
             );
             let uv = w.accessor(tv, FLOAT, n, "VEC2", "");
-            let attributes =
-                format!("{{\"POSITION\":{position},\"NORMAL\":{normal},\"TEXCOORD_0\":{uv}}}");
+            let mut attributes =
+                format!("{{\"POSITION\":{position},\"NORMAL\":{normal},\"TEXCOORD_0\":{uv}");
+            // Baked ambient occlusion and the wind weight (#36), application-specific
+            // attributes as glTF names them, with a leading `_`.
+            for (name, values) in [("_AO", &mesh.ao), ("_WIND", &mesh.wind)] {
+                if values.len() == n {
+                    let view = w.view(&floats(&mut values.iter().copied()), Some(ARRAY_BUFFER));
+                    let accessor = w.accessor(view, FLOAT, n, "SCALAR", "");
+                    let _ = write!(attributes, ",\"{name}\":{accessor}");
+                }
+            }
+            attributes.push('}');
             let mut primitives = Vec::new();
             for (kind, indices) in segments(mesh) {
                 // The triangles of each material, in the order drawn.

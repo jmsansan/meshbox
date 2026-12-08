@@ -18,6 +18,19 @@ pub struct VoxelModel {
     pub(crate) cells: Vec<u16>,
     /// The palette's keys, copied so that a model answers alone.
     pub(crate) keys: Vec<char>,
+    /// `ao=on` (#36): bake ambient occlusion into its mesh.
+    pub(crate) ao: bool,
+    /// A generator's `leaves ... wind=` (#36): its leaves' keys sway.
+    pub(crate) wind: Option<VoxelWind>,
+}
+
+/// The wind of a voxel model's keys (#36).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VoxelWind {
+    /// The weight at the top of the swaying voxels.
+    pub weight: f32,
+    /// The keys that sway.
+    pub keys: Vec<char>,
 }
 
 impl VoxelModel {
@@ -46,6 +59,10 @@ impl VoxelModel {
     pub fn voxel(&self, x: u32, y: u32, z: u32) -> Option<char> {
         let cell = self.cell(x, y, z)?;
         (cell != 0).then(|| self.keys[cell as usize - 1])
+    }
+    /// Whether its mesh bakes ambient occlusion (`ao=on`, #36).
+    pub fn ao(&self) -> bool {
+        self.ao
     }
     /// The number of cells that are not empty.
     pub fn solid_count(&self) -> usize {

@@ -658,6 +658,8 @@ impl VoxelModel {
             unit: self.unit,
             cells: Vec::new(),
             keys: self.keys.clone(),
+            ao: self.ao,
+            wind: self.wind.clone(),
         }
     }
 

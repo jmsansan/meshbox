@@ -64,7 +64,7 @@ strips of frames.
 | Scattering over terrain as instances | Available |
 | Rigid animation with pivots and clips, glTF animation and preview strips | Available |
 | Material properties per key: emissive, cutout, unlit, metallic, roughness | Available |
-| Baked voxel ambient occlusion and a foliage wind weight | Planned (0.6) |
+| Baked voxel ambient occlusion and a foliage wind weight | Available |
 
 ## Install
 
@@ -216,6 +216,8 @@ preview's top view shows, so text and picture match. A missing level is empty.
   coordinate is within ±65536.
 - `unit=` is the side of a voxel in meters, as a decimal or a fraction (default
   `1/16`, the 16-pixels-per-meter scale of Diamon's sprites).
+- `ao=on` bakes [ambient occlusion](#ambient-occlusion-and-wind) into the mesh
+  (default `off`).
 
 Coordinates follow glTF: right-handed, +Y up, meters.
 
@@ -263,6 +265,8 @@ voxels.
   scale or a turn collapses to no area is left out too. Angles come from a series
   computed in the crate, not from the platform's `sin` and `cos`, so a model gives
   the same bytes on every platform.
+- `wind=W` on a primitive's line gives it a [wind weight](#ambient-occlusion-and-wind):
+  0 at its lowest corner, `W` at its highest.
 - `origin=x,y,z` is the pivot in units (default: the middle of the base of the box
   around the shapes' corners, so that a cylinder of three segments is as wide as its
   corners). Voxel models and models of primitives share one space of
@@ -734,7 +738,10 @@ used as voxel models are. Sizes are in voxels.
   take a seeded 15%, the blocky foliage of pixelated 3D; `style=cards` two crossed
   slabs a voxel thick and `size` wide. Leaf voxels are shaded across `keys` by height,
   from the lowest to the highest, with `dither=bayer2` or `bayer4` an ordered dither
-  between them. Leaves fill only the voxels the wood leaves empty.
+  between them. Leaves fill only the voxels the wood leaves empty. `wind=W` gives
+  the leaves a [wind weight](#ambient-occlusion-and-wind) of `W` at their top.
+
+`ao=on` on the `tree` line bakes ambient occlusion into it, as on a voxel model.
 
 `Document::generator(name)` gives its seed and the tips of its branches;
 `Document::variants(name, n)` grows it from the `n` seeds `seed..seed + n` into a
@@ -784,7 +791,8 @@ percent). Only what is joined to its middle stays, and the column under its midd
 is always solid, so it is never empty, nothing floats and it stands on the ground. Its voxels
 are shaded by height across `keys`, dithered as a tree's leaves are, and about
 `density` in 100 of its surface voxels become one of the `flowers` keys. Its origin
-is under its middle, on the ground.
+is under its middle, on the ground. `ao=on` bakes ambient occlusion into it and
+`wind=W` makes all of it sway, `W` at its top.
 
 Rocks and bushes are pinned as trees are: the same seed gives the same model on
 every platform and in every later 0.x version. `Document::generator(name)` gives a
@@ -792,6 +800,57 @@ tree's, a bush's or a rock's seed and kind, and `Document::variants` and
 `meshbox render --model NAME --variants N` make them from the seeds that follow. Only
 a `rock` model is a generator: a model of primitives with rocks among them is not.
 A bush counts toward `max_voxels` and `max_voxel_side` as a voxel model does.
+
+### Ambient occlusion and wind
+
+```meshbox
+palette camp
+  w #8a6a48
+  s #707070
+  g #3f7a3a
+  G #5e9a48
+
+voxels crate 3x3x2 palette=camp ao=on
+  level 0
+    www
+    www
+    www
+  level 1
+    ww.
+    w..
+    ...
+
+model grass palette=camp unit=0.0625
+  box   size=4x4x1 key=s
+  plane size=1x6 at=1.5,7,2 rotate=90,0,0 key=g wind=0.4
+```
+
+`ao=on` on a voxel model, a tree or a bush bakes the classic voxel **ambient
+occlusion** into its mesh: each corner of a face looks at the three voxels outside the
+face that touch it, the two at its sides and the one on the diagonal, and is darker
+for each that is opaque, from 3 (open) to 0 (both sides, the corner of a crease).
+The mesh's `ao` holds it per vertex, 0 to 1, in the glb as the custom attribute
+`_AO` (a `FLOAT` `SCALAR`): a shader multiplies the light by it. Faces merge
+only where their corners agree, and only along a direction in which the occlusion
+does not change, so the rectangles stay exact; each is split along its darker
+diagonal so that a dark corner stays round instead of streaked. A face on the
+model's outer bound sees nothing past it: it is open. Translucent voxels do not
+occlude. The preview shades by it too.
+
+`wind=W` (0 to 100) gives a **wind weight** per vertex for a shader to sway the
+mesh by: the leaves of a tree (`leaves ... wind=`), the whole of a bush, or a
+primitive. It grows linearly from 0 at the bottom of the swaying voxels, or of the
+shape, to `W` at their top, so that a tree's crown sways and its trunk stays; other
+vertices weigh 0. It is in the mesh's `wind` and in the glb as `_WIND` (a
+`FLOAT` `SCALAR`). A voxel model sways by its keys: every voxel of a swaying key
+does, so give the leaves keys of their own (a trunk keyed like the leaves sways too,
+and a derived model that swaps keys moves the sway with them). The weight is measured
+where the shape or the model puts it: a part keeps its own when used elsewhere, while
+a derived model that turns a voxel model measures it again in its own frame. A flat
+shape (no height) weighs 0.
+
+A model without either has no such attribute and the same bytes as before. In a
+composed model, parts without them get open corners (1) and no wind (0).
 
 ### Scattering
 
@@ -1038,7 +1097,7 @@ declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, 
 
 - Rotations are whole degrees.
 - Faces are colors from the palette texture, one texel a key: a `cutout` key's face
-  is drawn whole or not at all, and there is no ambient occlusion yet.
+  is drawn whole or not at all.
 - Greedy meshing is fast, not minimal, and leaves T-junctions where large and small
   rectangles meet; every corner is exact, so there are no cracks.
 - Previews are orthographic, with one fixed light.

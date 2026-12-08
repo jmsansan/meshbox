@@ -294,6 +294,8 @@ pub(super) fn make(
                 unit: 1.0 / 16.0,
                 cells,
                 keys: palette.keys.iter().map(|&(k, _)| k).collect(),
+                ao: false,
+                wind: None,
             }))
         }
         Make::Lathe(segments) => {
@@ -357,6 +359,7 @@ pub(super) fn make(
                         keys: slots,
                         place: None,
                         smooth: None,
+                        wind: None,
                     }
                 })
                 .collect();

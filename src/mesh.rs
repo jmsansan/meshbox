@@ -20,6 +20,15 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// Where the translucent triangles start in [`Mesh::indices`].
     pub translucent_start: usize,
+    /// Baked ambient occlusion (#36), one per vertex from 0 (fully occluded) to 1
+    /// (open), in steps of a third: written to the glb as `_AO`. Empty unless a voxel
+    /// model has `ao=on`; a merged mesh with any is 1 wherever its parts have none.
+    pub ao: Vec<f32>,
+    /// The wind weight (#36), one per vertex: 0 at the anchor, rising with height
+    /// above it to the weight given, for a vertex shader to sway foliage. Written to
+    /// the glb as `_WIND`. Empty unless some part has `wind=`; a merged mesh with
+    /// any is 0 wherever its parts have none.
+    pub wind: Vec<f32>,
     /// How many indices at the end are a terrain's water (#26), drawn with a material
     /// of its own: see [`Mesh::water_indices`].
     pub(crate) water: usize,
@@ -52,17 +61,26 @@ impl Mesh {
     pub(crate) fn weld(&mut self) {
         let n = self.positions.len();
         let bits = |v: f32| (v + 0.0).to_bits();
-        let mut first: std::collections::HashMap<[u32; 8], u32, Fast> =
+        let mut first: std::collections::HashMap<[u32; 10], u32, Fast> =
             std::collections::HashMap::with_capacity_and_hasher(n, Fast);
         let mut to = Vec::with_capacity(n);
         let mut kept = 0usize;
+        let (has_ao, has_wind) = (!self.ao.is_empty(), !self.wind.is_empty());
         for i in 0..n {
             let (p, q, t) = (self.positions[i], self.normals[i], self.uvs[i]);
-            let key = [p[0], p[1], p[2], q[0], q[1], q[2], t[0], t[1]].map(bits);
+            let a = if has_ao { self.ao[i] } else { 0.0 };
+            let w = if has_wind { self.wind[i] } else { 0.0 };
+            let key = [p[0], p[1], p[2], q[0], q[1], q[2], t[0], t[1], a, w].map(bits);
             let index = *first.entry(key).or_insert_with(|| {
                 self.positions[kept] = p;
                 self.normals[kept] = q;
                 self.uvs[kept] = t;
+                if has_ao {
+                    self.ao[kept] = a;
+                }
+                if has_wind {
+                    self.wind[kept] = w;
+                }
                 kept += 1;
                 kept as u32 - 1
             });
@@ -71,6 +89,12 @@ impl Mesh {
         self.positions.truncate(kept);
         self.normals.truncate(kept);
         self.uvs.truncate(kept);
+        if has_ao {
+            self.ao.truncate(kept);
+        }
+        if has_wind {
+            self.wind.truncate(kept);
+        }
         for i in &mut self.indices {
             *i = to[*i as usize];
         }
@@ -118,6 +142,26 @@ impl Mesh {
         &self.indices[self.indices.len() - self.water..]
     }
 
+    /// Appends `other`'s ambient occlusion and wind for its `count` vertices, after
+    /// `self`'s first `before` vertices: each attribute is kept when either has it,
+    /// open (1) or still (0) where one has none.
+    pub(crate) fn extend_attributes(&mut self, other: &Mesh, before: usize, count: usize) {
+        for (mine, theirs, none) in [
+            (&mut self.ao, &other.ao, 1.0),
+            (&mut self.wind, &other.wind, 0.0),
+        ] {
+            if mine.is_empty() && theirs.is_empty() {
+                continue;
+            }
+            mine.resize(before, none);
+            if theirs.is_empty() {
+                mine.resize(before + count, none);
+            } else {
+                mine.extend_from_slice(theirs);
+            }
+        }
+    }
+
     /// Every vertex attribute and index as little-endian bytes, in a fixed order:
     /// what golden tests hash.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -138,6 +182,13 @@ impl Mesh {
         // Only a mesh with water says so, so that other meshes keep their bytes.
         if self.water > 0 {
             out.extend((self.water as u64).to_le_bytes());
+        }
+        // Likewise ambient occlusion and wind, each after a tag.
+        for (tag, values) in [(b"_AO\0", &self.ao), (b"_WI\0", &self.wind)] {
+            if !values.is_empty() {
+                out.extend(tag);
+                values.iter().for_each(|v| out.extend(v.to_le_bytes()));
+            }
         }
         out
     }
