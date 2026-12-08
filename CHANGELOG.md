@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-08)
+
+Materials and game-ready vertex data, and the API review before 1.0.
 
 - Material properties per palette key (#35): a `material PALETTE` block, apart from
   the palette so that palette files shared with spritebox stay valid there, gives keys
@@ -29,6 +31,14 @@
   attributes for parts without them. Models without `ao=` or `wind=` give the same
   bytes as before.
 - `Mesh` has two new public fields, `ao` and `wind`.
+- The showcase's cottage has lit, emissive windows; its voxel props, oak and shrub
+  bake ambient occlusion; the oak's leaves are cutout cards with gaps and a wind
+  weight, and the shrub sways a little (#37).
+- An API review of the whole crate, `docs/api-review-0.6.md`, with the changes
+  proposed before 1.0 as issues in the `1.0` milestone (#67 to #73) (#37).
+- Known gap: importers built on the Rust `gltf` crate without its `extras` feature
+  (Diamon's, for one) refuse the `_AO` and `_WIND` attributes, which are valid
+  glTF; models without `ao=` or `wind=` import as before.
 
 ## 0.5.0 (2026-12-08)
 

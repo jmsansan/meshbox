@@ -313,22 +313,22 @@ fn the_showcase_meshes_have_their_golden_hashes() {
         })
         .collect();
     let expected: Vec<(String, u64)> = vec![
-        ("mushroom".to_owned(), 5339490667594561331),
-        ("chest".to_owned(), 16564423594781068042),
-        ("fence_post".to_owned(), 7061816586016825898),
-        ("well".to_owned(), 7095077665572879817),
-        ("fence".to_owned(), 6747257373633448383),
-        ("barrel".to_owned(), 17962890346398480936),
-        ("cottage".to_owned(), 4958820379495943390),
-        ("chest_frost".to_owned(), 3295541447617067914),
-        ("chest_lid".to_owned(), 33253328068861897),
-        ("treasure".to_owned(), 7029660861371079113),
-        ("sails".to_owned(), 9793917339602184585),
-        ("windmill".to_owned(), 8736755791309082474),
-        ("meadow".to_owned(), 4851646117249883050),
-        ("oak".to_owned(), 9487208507931480159),
-        ("shrub".to_owned(), 8424622928992715032),
-        ("boulder".to_owned(), 14070394146812344102),
+        ("mushroom".to_owned(), 11984914847943685787),
+        ("chest".to_owned(), 12098017632906519125),
+        ("fence_post".to_owned(), 16874960884615343573),
+        ("well".to_owned(), 3866266851030093157),
+        ("fence".to_owned(), 2534097471531504175),
+        ("barrel".to_owned(), 10186130210091138424),
+        ("cottage".to_owned(), 6243192402826565766),
+        ("chest_frost".to_owned(), 3983394437995300053),
+        ("chest_lid".to_owned(), 886845336369616865),
+        ("treasure".to_owned(), 5767195252854051521),
+        ("sails".to_owned(), 11982133215846472409),
+        ("windmill".to_owned(), 4709162569761569402),
+        ("meadow".to_owned(), 16844623834151696690),
+        ("oak".to_owned(), 16755491461311969810),
+        ("shrub".to_owned(), 456027282834356573),
+        ("boulder".to_owned(), 15053683508078570160),
     ];
     assert_eq!(hashes, expected, "{hashes:x?}");
 }
