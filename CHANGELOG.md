@@ -26,10 +26,8 @@
   `extras`; its quaternions come from the crate's own trigonometry, and a linear turn
   is keyed at least every 90 degrees (every tick for turns about several axes at
   once). Unknown parts, parts without `pivot=` and keys out of order are errors at
-  their place; a clip's keys are bounded (4096 a track, 256 tracks, 2^20
-  glTF keys a clip, ticks up to 2^20).
-- glb files whose only binary data is instancing or animation now write their
-  accessors and buffer views.
+  their place, and so is a turn faster than 90 degrees a tick; keys are bounded (4096 a
+  track, 256 tracks a clip, ticks up to 2^20, 2^20 glTF keys for a document's clips).
 
 ## 0.4.0 (2026-12-07)
 

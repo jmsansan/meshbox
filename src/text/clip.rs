@@ -8,6 +8,7 @@ use crate::clip::{
     Clip, ClipNode, Ease, MAX_BAKED, MAX_KEYS, MAX_TICK, MAX_TRACKS, Property, Track,
 };
 use crate::document::{Document, Entry};
+use crate::model::{PivotAt, find_pivot};
 use crate::{Error, ErrorCode};
 
 /// The largest turn, in degrees either way: a thousand turns.
@@ -182,7 +183,9 @@ fn track_line<'a>(node: &Node<'a>) -> Parsed<TrackDef<'a>> {
             if tick <= last {
                 return Err(tick_token.error(
                     ErrorCode::InvalidArgument,
-                    format!("Keys go in order of their ticks; tick {tick} comes after tick {last}"),
+                    format!(
+                        "Keys go in order of their ticks; tick {tick} must come after tick {last}"
+                    ),
                 ));
             }
         }
@@ -324,8 +327,8 @@ impl<'a> Parser<'a, '_> {
         let mut first: HashMap<&str, crate::Position> = HashMap::new();
         let defined: Vec<&str> = self.order.iter().map(|&d| self.def_name(d).text).collect();
         let defs = std::mem::take(&mut self.clips);
-        // Each model's glb tree, made once however many clips animate it.
-        let mut trees: HashMap<Entry, Option<crate::model::Tree>> = HashMap::new();
+        // The glTF keys of every clip together, so that a document's clips stay small.
+        let mut left = MAX_BAKED as u64;
         for def in &defs {
             if let Some(&at) = first.get(def.name.text) {
                 self.errors
@@ -355,51 +358,47 @@ impl<'a> Parser<'a, '_> {
                     continue;
                 }
             };
-            let tree = trees.entry(entry).or_insert_with(|| {
-                crate::model::Graph::new(document, &[entry])
-                    .ok()
-                    .and_then(|graph| crate::model::tree(&graph, entry))
-            });
             let mut nodes: Vec<ClipNode> = Vec::new();
             let mut tracks = Vec::new();
             let mut failed = false;
             for t in &def.tracks {
                 let path = format!("{}/{}", def.model.text, t.part.text);
-                let found = tree
-                    .as_ref()
-                    .and_then(|tree| tree.nodes.iter().find(|n| n.name == path));
-                let node = match found {
-                    Some(n) if n.translation.is_some() => n,
-                    Some(_) => {
-                        self.errors.push(t.part.error(
-                            ErrorCode::InvalidArgument,
-                            format!(
-                                "Part `{}` has no `pivot=`; a clip animates parts with pivots",
-                                t.part.text
-                            ),
-                        ));
-                        failed = true;
-                        continue;
-                    }
-                    None => {
-                        self.errors.push(t.part.error(
-                            ErrorCode::UnknownName,
-                            format!(
-                                "Model `{}` has no part `{}` with a pivot",
-                                def.model.text, t.part.text
-                            ),
-                        ));
-                        failed = true;
-                        continue;
-                    }
-                };
                 let index = match nodes.iter().position(|n| n.name == path) {
                     Some(i) => i,
                     None => {
+                        let names: Vec<&str> = t.part.text.split('/').collect();
+                        let (rest, unit) = match find_pivot(document, entry, &names) {
+                            PivotAt::Found { rest, unit } => (rest, unit),
+                            PivotAt::Missing => {
+                                self.errors.push(t.part.error(
+                                    ErrorCode::UnknownName,
+                                    format!(
+                                        "Model `{}` has no part `{}` with a pivot; a clip animates parts with `pivot=`",
+                                        def.model.text, t.part.text
+                                    ),
+                                ));
+                                failed = true;
+                                continue;
+                            }
+                            PivotAt::Ambiguous(i) => {
+                                let offset: usize =
+                                    names[..i].iter().map(|n| n.chars().count() + 1).sum();
+                                self.errors.push(Error::at(
+                                    t.part.at(offset),
+                                    ErrorCode::InvalidArgument,
+                                    format!(
+                                        "More than one part is named `{}` there; name the parts a clip animates",
+                                        names[i]
+                                    ),
+                                ));
+                                failed = true;
+                                continue;
+                            }
+                        };
                         nodes.push(ClipNode {
                             name: path,
-                            rest: node.translation.unwrap_or_default(),
-                            unit: node.unit,
+                            rest,
+                            unit,
                         });
                         nodes.len() - 1
                     }
@@ -422,15 +421,28 @@ impl<'a> Parser<'a, '_> {
                 nodes,
                 tracks,
             };
-            if clip.plan(MAX_BAKED).is_none() {
+            if clip.too_fast() {
                 self.errors.push(def.name.error(
-                    ErrorCode::LimitExceeded,
+                    ErrorCode::InvalidArgument,
                     format!(
-                        "Clip `{}` makes more glTF keys than the limit of {MAX_BAKED}",
+                        "Clip `{}` turns a part faster than 90 degrees a tick; spread its keys further apart",
                         def.name.text
                     ),
                 ));
                 continue;
+            }
+            match left.checked_sub(clip.key_count()) {
+                Some(l) => left = l,
+                None => {
+                    self.errors.push(def.name.error(
+                        ErrorCode::LimitExceeded,
+                        format!(
+                            "The clips make more glTF keys together than the limit of {MAX_BAKED}, with clip `{}`",
+                            def.name.text
+                        ),
+                    ));
+                    continue;
+                }
             }
             out.push(clip);
         }

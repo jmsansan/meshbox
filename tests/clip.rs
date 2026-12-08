@@ -372,7 +372,7 @@ fn clip_errors_name_their_place() {
         ),
         (
             "clip x model=m\n  c rotate_x 0:0\n",
-            ErrorCode::InvalidArgument,
+            ErrorCode::UnknownName,
             13,
             3,
         ),
@@ -489,4 +489,130 @@ fn the_animated_glb_is_pinned() {
         "{:#x}",
         common::fnv(&bin)
     );
+}
+
+#[test]
+fn a_part_of_a_used_model_moves_in_that_model_s_units() {
+    let d = doc("\
+palette p
+  w #6b4423
+model handle palette=p unit=0.5 origin=0,0,0
+  part bar box size=4x1x1 key=w
+  part knob box size=1x1x1 at=4,0,0 key=w pivot=0,0,0
+model door palette=p unit=1 origin=0,0,0
+  part slab box size=4x8x1 key=w
+  part handle use=handle at=1,4,1 pivot=0,0,0
+clip turn model=door once
+  handle rotate_y 0:0 10:90 ease=linear
+  handle/knob move 0:0,0,0 10:2,0,0 ease=linear
+");
+    let clip = d.clip("turn").unwrap();
+    assert_eq!(clip.nodes(), ["door/handle", "door/handle/knob"]);
+    let start = d.sample("turn", 0).unwrap();
+    // The knob's pivot, in the handle's meters: 4 units of 0.5.
+    assert_eq!(start[1].translation, [2.0, 0.0, 0.0]);
+    let end = d.sample("turn", 10).unwrap();
+    // 2 of the handle's units are 1 meter.
+    assert_eq!(end[1].translation, [3.0, 0.0, 0.0]);
+    assert_eq!(start[0].translation, [1.0, 4.0, 1.0]);
+    // The glb animates the very nodes, found by path.
+    let (json, _) = read(&d.glb("door").unwrap());
+    let animation = json.get("animations").at(0);
+    let names: Vec<String> = (0..animation.get("channels").len())
+        .map(|c| {
+            let node = animation
+                .get("channels")
+                .at(c)
+                .get("target")
+                .get("node")
+                .usize();
+            json.get("nodes").at(node).get("name").str().to_owned()
+        })
+        .collect();
+    assert!(names.contains(&"door/handle".to_owned()), "{names:?}");
+    assert!(names.contains(&"door/handle/knob".to_owned()), "{names:?}");
+}
+
+#[test]
+fn stepped_and_linear_turns_mix() {
+    let d = doc(&format!(
+        "{CHEST}clip mix model=chest loop\n  lid rotate_x 0:0 10:-60 ease=linear\n  lid rotate_y 0:0 5:30 10:0\n"
+    ));
+    // The stepped turn holds 0 until tick 5, then 30 until tick 10.
+    let at4 = d.sample("mix", 4).unwrap();
+    close(&at4[0].rotation, &about(0, -24.0), 1e-6, "mix at 4");
+    let at5 = d.sample("mix", 5).unwrap();
+    let (x, y) = (about(0, -30.0), about(1, 30.0));
+    let expected = [
+        y[3] * x[0] + y[0] * x[3] + y[1] * x[2] - y[2] * x[1],
+        y[3] * x[1] - y[0] * x[2] + y[1] * x[3] + y[2] * x[0],
+        y[3] * x[2] + y[0] * x[1] - y[1] * x[0] + y[2] * x[3],
+        y[3] * x[3] - y[0] * x[0] - y[1] * x[1] - y[2] * x[2],
+    ];
+    close(&at5[0].rotation, &expected, 1e-6, "mix at 5");
+    // Keyed every tick, linearly: 11 keys.
+    let (json, _) = read(&d.glb("chest").unwrap());
+    let mix = json.get("animations").at(2);
+    assert_eq!(mix.get("name").str(), "mix");
+    let sampler = mix.get("samplers").at(0);
+    assert_eq!(sampler.get("interpolation").str(), "LINEAR");
+    let input = json.get("accessors").at(sampler.get("input").usize());
+    assert_eq!(input.get("count").usize(), 11);
+}
+
+#[test]
+fn a_loop_that_ends_elsewhere_starts_again_at_its_first_key() {
+    let d = doc(&format!(
+        "{CHEST}clip swing model=chest loop\n  lid rotate_x 0:0 20:-40 ease=linear\n"
+    ));
+    let end = d.clip("swing").unwrap();
+    assert_eq!(end.length(), 20);
+    assert_eq!(
+        d.sample("swing", 20).unwrap(),
+        d.sample("swing", 0).unwrap()
+    );
+    close(
+        &d.sample("swing", 19).unwrap()[0].rotation,
+        &about(0, -38.0),
+        1e-6,
+        "just before the end",
+    );
+}
+
+#[test]
+fn clips_are_bounded_together() {
+    // Each clip alone fits, keyed every tick; together they make too many keys.
+    let mut text = CHEST.to_owned();
+    for i in 0..3 {
+        text.push_str(&format!(
+            "clip c{i} model=chest\n  lid rotate_x 0:0 400000:30 ease=linear\n  lid rotate_y 0:0 400000:30 ease=linear\n"
+        ));
+    }
+    let e = Document::parse(&text).unwrap_err();
+    assert_eq!(e.code, ErrorCode::LimitExceeded, "{e}");
+    assert_eq!(e.position.unwrap().line, 22);
+}
+
+#[test]
+fn a_turn_faster_than_90_degrees_a_tick_is_refused() {
+    let e = Document::parse(&format!(
+        "{CHEST}clip fast model=chest\n  lid rotate_x 0:0 2:270 ease=linear\n"
+    ))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e}");
+    assert_eq!(e.position.unwrap().line, 16);
+    // 90 a tick is fine.
+    doc(&format!(
+        "{CHEST}clip quick model=chest\n  lid rotate_x 0:0 2:180 ease=linear\n"
+    ));
+}
+
+#[test]
+fn a_path_that_names_two_parts_is_refused() {
+    let e = Document::parse(&format!(
+        "{CHEST}model pair palette=p unit=1\n  part lid box size=1x1x1 key=w pivot=0,0,0\n  use=lid at=0,4,0\nclip both model=pair\n  lid rotate_x 0:0\n"
+    ))
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument, "{e}");
+    assert_eq!(e.position.unwrap().line, 20);
 }

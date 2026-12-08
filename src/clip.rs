@@ -19,11 +19,13 @@ pub(crate) const MAX_TICK: u32 = 1 << 20;
 pub(crate) const MAX_KEYS: usize = 4096;
 /// The most tracks a clip has.
 pub(crate) const MAX_TRACKS: usize = 256;
-/// The most keys a clip's glb channels hold together, sampled keys included.
+/// The most keys the glb channels of a document's clips hold together, sampled keys
+/// included.
 pub(crate) const MAX_BAKED: usize = 1 << 20;
 
 /// What a track animates.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum Property {
     /// A turn about X, in degrees.
     RotateX,
@@ -72,6 +74,7 @@ impl Property {
 
 /// How a track goes from one key to the next.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum Ease {
     /// Each key's value holds until the next key.
     Step,
@@ -137,6 +140,7 @@ pub struct Clip {
 /// A node's local transform at a tick: what glTF's `translation`, `rotation` and
 /// `scale` hold.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Pose {
     /// The node's name in the glb, `MODEL/PART`.
     pub node: String,
@@ -214,16 +218,23 @@ impl Clip {
     /// the order of [`Clip::nodes`].
     pub fn sample(&self, tick: u64) -> Vec<Pose> {
         let t = f64::from(self.local_tick(tick));
-        (0..self.nodes.len()).map(|n| self.pose(n, t)).collect()
+        (0..self.nodes.len())
+            .map(|n| self.pose(n, &self.tracks_of(n), t))
+            .collect()
     }
 
-    /// Node `n`'s pose at the clip's tick `t`.
-    fn pose(&self, n: usize, t: f64) -> Pose {
+    /// The tracks of node `n`.
+    fn tracks_of(&self, n: usize) -> Vec<&Track> {
+        self.tracks.iter().filter(|t| t.node == n).collect()
+    }
+
+    /// Node `n`'s pose at the clip's tick `t`, from its tracks.
+    fn pose(&self, n: usize, tracks: &[&Track], t: f64) -> Pose {
         let node = &self.nodes[n];
         let mut degrees = [0.0f64; 3];
         let mut offset = [0.0f64; 3];
         let mut scale = [1.0f64; 3];
-        for track in self.tracks.iter().filter(|k| k.node == n) {
+        for track in tracks {
             let v = track.at(t);
             match track.property.axis() {
                 Some(axis) => degrees[axis] = v[0],
@@ -248,34 +259,69 @@ impl Clip {
     /// scale where tracks animate them, keyed at the clip's ticks. A rotation keyed
     /// linearly is sampled finely enough that glTF's spherical interpolation follows
     /// the clip: at most 90 degrees a step when one axis turns, every tick when more
-    /// than one does or when stepped and eased turns mix, and more often when a turn
-    /// is faster than 90 degrees a tick.
+    /// than one does or when stepped and eased turns mix.
     pub(crate) fn channels(&self) -> Vec<Channel> {
-        self.plan(usize::MAX)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(n, path, step, ticks)| self.channel(n, path, step, &ticks))
+        self.layout()
+            .iter()
+            .map(|plan| {
+                let tracks = self.tracks_of(plan.node);
+                let rate = f64::from(self.tick_rate);
+                let ticks = plan.ticks();
+                let mut values = Vec::with_capacity(ticks.len() * 4);
+                for &t in &ticks {
+                    let pose = self.pose(plan.node, &tracks, t);
+                    match plan.path {
+                        "translation" => values.extend_from_slice(&pose.translation),
+                        "scale" => values.extend_from_slice(&pose.scale),
+                        _ => values.extend_from_slice(&pose.rotation),
+                    }
+                }
+                Channel {
+                    node: plan.node,
+                    path: plan.path,
+                    step: plan.step,
+                    // At least a tick apart, which `f32` tells apart up to the last
+                    // tick at any rate.
+                    times: ticks.iter().map(|&t| (t / rate) as f32).collect(),
+                    values,
+                }
+            })
             .collect()
     }
 
-    /// The ticks of each channel, as [`Clip::channels`] keys them: node, property,
-    /// whether it steps, ticks. `None` once they would hold more than `budget` keys
-    /// together, counted before they are listed.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn plan(&self, budget: usize) -> Option<Vec<(usize, &'static str, bool, Vec<f64>)>> {
-        let mut left = budget;
-        let mut take = |n: usize| -> Option<()> {
-            left = left.checked_sub(n)?;
-            Some(())
-        };
+    /// How many keys its glTF channels hold together, counted without listing them.
+    pub(crate) fn key_count(&self) -> u64 {
+        self.layout().iter().map(Plan::count).sum()
+    }
+
+    /// Whether a linear turn goes faster than 90 degrees a tick, which the glb could
+    /// not key at whole ticks.
+    pub(crate) fn too_fast(&self) -> bool {
+        self.layout()
+            .iter()
+            .filter_map(|p| p.steps.as_ref().map(|s| (p, s)))
+            .any(|(p, steps)| {
+                p.keys
+                    .windows(2)
+                    .zip(steps)
+                    .any(|(pair, &s)| s > u64::from(pair[1] - pair[0]))
+            })
+    }
+
+    /// What each channel keys: its node, property, whether it steps, and its ticks.
+    fn layout(&self) -> Vec<Plan> {
         let mut out = Vec::new();
         for n in 0..self.nodes.len() {
-            let tracks: Vec<&Track> = self.tracks.iter().filter(|t| t.node == n).collect();
+            let tracks = self.tracks_of(n);
             for (path, pick) in [("translation", Property::Move), ("scale", Property::Scale)] {
                 if let Some(track) = tracks.iter().find(|t| t.property == pick) {
-                    take(track.keys.len())?;
-                    let ticks = track.keys.iter().map(|k| f64::from(k.0)).collect();
-                    out.push((n, path, track.ease == Ease::Step, ticks));
+                    out.push(Plan {
+                        node: n,
+                        path,
+                        step: track.ease == Ease::Step,
+                        keys: track.keys.iter().map(|k| k.0).collect(),
+                        steps: None,
+                    });
                 }
             }
             let turns: Vec<&Track> = tracks
@@ -286,23 +332,27 @@ impl Clip {
             if turns.is_empty() {
                 continue;
             }
-            let mut ticks: Vec<u32> = turns
+            let mut keys: Vec<u32> = turns
                 .iter()
                 .flat_map(|t| t.keys.iter().map(|k| k.0))
                 .collect();
-            ticks.sort_unstable();
-            ticks.dedup();
+            keys.sort_unstable();
+            keys.dedup();
             if turns.iter().all(|t| t.ease == Ease::Step) {
-                take(ticks.len())?;
-                let ticks = ticks.iter().map(|&t| f64::from(t)).collect();
-                out.push((n, "rotation", true, ticks));
+                out.push(Plan {
+                    node: n,
+                    path: "rotation",
+                    step: true,
+                    keys,
+                    steps: None,
+                });
                 continue;
             }
             let mixed = turns.iter().any(|t| t.ease == Ease::Step);
-            // Between each pair of ticks, the steps that sample it: enough that no
+            // Between each pair of keys, the steps that sample it: enough that no
             // step turns more than 90 degrees in all, and for several turns or mixed
-            // eases at least one a tick.
-            let steps: Vec<u64> = ticks
+            // eases one a tick.
+            let steps = keys
                 .windows(2)
                 .map(|pair| {
                     let (a, b) = (f64::from(pair[0]), f64::from(pair[1]));
@@ -320,48 +370,49 @@ impl Clip {
                     ((turned / 90.0).ceil() as u64).max(least)
                 })
                 .collect();
-            let count = steps.iter().fold(1u64, |sum, &s| sum.saturating_add(s));
-            take(usize::try_from(count).ok()?)?;
-            let mut fine = Vec::with_capacity(count as usize);
-            for (pair, &s) in ticks.windows(2).zip(&steps) {
-                let (a, b) = (f64::from(pair[0]), f64::from(pair[1]));
-                fine.extend((0..s).map(|i| a + (b - a) * i as f64 / s as f64));
-            }
-            if let Some(&last) = ticks.last() {
-                fine.push(f64::from(last));
-            }
-            out.push((n, "rotation", false, fine));
+            out.push(Plan {
+                node: n,
+                path: "rotation",
+                step: false,
+                keys,
+                steps: Some(steps),
+            });
         }
-        Some(out)
+        out
+    }
+}
+
+/// What a channel keys: at its tracks' ticks, or between each pair of them in
+/// `steps` even steps.
+struct Plan {
+    node: usize,
+    path: &'static str,
+    step: bool,
+    keys: Vec<u32>,
+    steps: Option<Vec<u64>>,
+}
+
+impl Plan {
+    fn count(&self) -> u64 {
+        match &self.steps {
+            None => self.keys.len() as u64,
+            Some(steps) => steps.iter().fold(1u64, |sum, &s| sum.saturating_add(s)),
+        }
     }
 
-    fn channel(&self, n: usize, path: &'static str, step: bool, ticks: &[f64]) -> Channel {
-        let rate = f64::from(self.tick_rate);
-        let mut values = Vec::new();
-        let mut times: Vec<f32> = Vec::with_capacity(ticks.len());
-        for &t in ticks {
-            // glTF's times increase strictly: of samples that `f32` cannot tell apart,
-            // far into a long clip, the last is kept, so that keys are.
-            let time = (t / rate) as f32;
-            if times.last().is_some_and(|&last| time <= last) {
-                times.pop();
-                values.truncate(values.len() - if path == "rotation" { 4 } else { 3 });
-            }
-            times.push(time);
-            let pose = self.pose(n, t);
-            match path {
-                "translation" => values.extend_from_slice(&pose.translation),
-                "scale" => values.extend_from_slice(&pose.scale),
-                _ => values.extend_from_slice(&pose.rotation),
-            }
+    fn ticks(&self) -> Vec<f64> {
+        let Some(steps) = &self.steps else {
+            return self.keys.iter().map(|&t| f64::from(t)).collect();
+        };
+        let mut out = Vec::with_capacity(self.count() as usize);
+        for (pair, &s) in self.keys.windows(2).zip(steps) {
+            let (a, b) = (f64::from(pair[0]), f64::from(pair[1]));
+            out.extend((0..s).map(|i| a + (b - a) * i as f64 / s as f64));
         }
-        Channel {
-            node: n,
-            path,
-            step,
-            times,
-            values,
+        if let Some(&last) = self.keys.last() {
+            out.push(f64::from(last));
         }
+        out
     }
 }
 

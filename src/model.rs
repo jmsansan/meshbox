@@ -323,8 +323,6 @@ pub(crate) struct TreeNode {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub pivot: Option<[f32; 3]>,
-    /// The meters of a unit of the model whose part it is.
-    pub unit: f32,
 }
 
 impl TreeNode {
@@ -487,7 +485,6 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
         parent: None,
         children: Vec::new(),
         pivot: None,
-        unit: graph.models[&root].unit,
     }];
     let mut stack = vec![(0usize, root, name)];
     while let Some((n, e, path)) = stack.pop() {
@@ -510,7 +507,6 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                 parent: Some(n),
                 children: Vec::new(),
                 pivot: Some(*point),
-                unit: model.unit,
             };
             add(&mut nodes, node);
         }
@@ -527,7 +523,6 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(n),
                         children: Vec::new(),
                         pivot: None,
-                        unit: model.unit,
                     };
                     let index = add(&mut nodes, node);
                     stack.push((index, u.model, name));
@@ -541,7 +536,6 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(n),
                         children: Vec::new(),
                         pivot: Some(point),
-                        unit: model.unit,
                     };
                     let p = add(&mut nodes, pivot);
                     let from = [0, 1, 2].map(|i| (u.at[i] - point[i]) * model.unit);
@@ -553,7 +547,6 @@ pub(crate) fn tree(graph: &Graph, root: Entry) -> Option<Tree> {
                         parent: Some(p),
                         children: Vec::new(),
                         pivot: None,
-                        unit: model.unit,
                     };
                     let index = add(&mut nodes, rest);
                     stack.push((index, u.model, name));
@@ -718,6 +711,64 @@ pub(crate) fn placement(doc: &Document, e: Entry) -> ([f32; 3], f32) {
         Source::Shapes(s) => (s.origin, s.unit),
         Source::Terrain(t) => (t.origin(), t.cell),
     }
+}
+
+/// What [`find_pivot`] finds at a path of parts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PivotAt {
+    /// A pivoted part: where its pivot sits in its parent node, in meters, and the
+    /// meters of a unit of the model whose part it is.
+    Found { rest: [f32; 3], unit: f32 },
+    /// No pivoted part at the path, or a part there without a pivot.
+    Missing,
+    /// More than one part of a model has the name at that place in the path: the
+    /// index of the name in the path.
+    Ambiguous(usize),
+}
+
+/// The pivoted part at `path` under `root`, `PART/SUBPART` as glb nodes name them,
+/// found by walking the models along the path: as its glb tree names it, without
+/// making the tree.
+pub(crate) fn find_pivot(doc: &Document, root: Entry, path: &[&str]) -> PivotAt {
+    let mut e = root;
+    for (i, name) in path.iter().enumerate() {
+        let (origin, unit) = placement(doc, e);
+        let meters = |p: [f32; 3]| [0, 1, 2].map(|k| (p[k] - origin[k]) * unit);
+        let shapes: Vec<[f32; 3]> = match doc.source(e) {
+            Source::Shapes(m) => m
+                .pivots
+                .iter()
+                .filter(|p| p.name == *name)
+                .map(|p| p.point)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let used: Vec<&Use> = uses(doc, e).iter().filter(|u| u.name == *name).collect();
+        if shapes.len() + used.len() > 1 {
+            return PivotAt::Ambiguous(i);
+        }
+        let last = i + 1 == path.len();
+        match (shapes.first(), used.first()) {
+            (Some(&point), _) if last => {
+                return PivotAt::Found {
+                    rest: meters(point),
+                    unit,
+                };
+            }
+            (_, Some(u)) if last => {
+                return match u.pivot {
+                    Some(point) => PivotAt::Found {
+                        rest: meters(point),
+                        unit,
+                    },
+                    None => PivotAt::Missing,
+                };
+            }
+            (_, Some(u)) => e = u.model,
+            _ => return PivotAt::Missing,
+        }
+    }
+    PivotAt::Missing
 }
 
 /// A map from a model's units to the root's, in [`pivots`].

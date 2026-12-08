@@ -962,15 +962,10 @@ impl Export {
             .iter()
             .filter(|c| c.model == *name)
             .map(|c| {
-                let index: Vec<usize> = c
+                let index: Vec<Option<usize>> = c
                     .nodes
                     .iter()
-                    .map(|cn| {
-                        tree.nodes
-                            .iter()
-                            .position(|n| n.name == cn.name)
-                            .unwrap_or_default()
-                    })
+                    .map(|cn| tree.nodes.iter().position(|n| n.name == cn.name))
                     .collect();
                 gltf::Animation {
                     name: &c.name,
@@ -979,9 +974,10 @@ impl Export {
                     channels: c
                         .channels()
                         .into_iter()
-                        .map(|mut ch| {
-                            ch.node = index[ch.node];
-                            ch
+                        .filter_map(|mut ch| {
+                            // Each clip node is a pivot node of the tree, found by path.
+                            ch.node = index[ch.node]?;
+                            Some(ch)
                         })
                         .collect(),
                 }

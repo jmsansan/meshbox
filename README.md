@@ -356,8 +356,9 @@ samplers, its `loop` and `tick_rate` in `extras`. Its quaternions are `sample`'s
 each key, from the crate's own trigonometry at a thousandth of a degree, so they are
 the same on every platform. A linear turn is keyed at least every 90 degrees, so that
 glTF's spherical interpolation follows the clip, and every tick when a node turns
-about more than one axis at once or mixes stepped and linear turns; a clip's keys
-together are at most 1,048,576.
+about more than one axis at once or mixes stepped and linear turns. A turn faster than
+90 degrees a tick is an error, and a document's clips make at most 1,048,576 keys
+together.
 
 ### Derived models
 
