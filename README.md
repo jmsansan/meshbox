@@ -842,8 +842,12 @@ mesh by: the leaves of a tree (`leaves ... wind=`), the whole of a bush, or a
 primitive. It grows linearly from 0 at the bottom of the swaying voxels, or of the
 shape, to `W` at their top, so that a tree's crown sways and its trunk stays; other
 vertices weigh 0. It is in the mesh's `wind` and in the glb as `_WIND` (a
-`FLOAT` `SCALAR`). It is measured where the shape or the generator puts it,
-before the model is used as a part elsewhere, and a flat shape (no height) weighs 0.
+`FLOAT` `SCALAR`). A voxel model sways by its keys: every voxel of a swaying key
+does, so give the leaves keys of their own (a trunk keyed like the leaves sways too,
+and a derived model that swaps keys moves the sway with them). The weight is measured
+where the shape or the model puts it: a part keeps its own when used elsewhere, while
+a derived model that turns a voxel model measures it again in its own frame. A flat
+shape (no height) weighs 0.
 
 A model without either has no such attribute and the same bytes as before. In a
 composed model, parts without them get open corners (1) and no wind (0).

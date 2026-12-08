@@ -28,8 +28,7 @@
   the swaying voxels or shape to `W` at their top. Composed models fill the
   attributes for parts without them. Models without `ao=` or `wind=` give the same
   bytes as before.
-- `Mesh` has two new public fields, `ao` and `wind` (breaking for code that builds
-  a `Mesh` by its fields).
+- `Mesh` has two new public fields, `ao` and `wind`.
 
 ## 0.5.0 (2026-12-08)
 

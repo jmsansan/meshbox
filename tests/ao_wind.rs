@@ -105,6 +105,40 @@ voxels v 3x3x2 palette=p origin=0,0,0 unit=1 ao=on
     assert_eq!(up_ao(&m, [2.0, 1.0, 1.0]), 1.0);
 }
 
+/// A side face, facing -X: the floor under it occludes its lower corners, with the
+/// floor's voxels beside it on the diagonals.
+#[test]
+fn side_faces_are_occluded_too() {
+    let text = "palette p
+  w #c8a070
+voxels v 3x3x2 palette=p origin=0,0,0 unit=1 ao=on
+  level 0
+    www
+    www
+    www
+  level 1
+    ...
+    ..w
+    ...
+";
+    let m = mesh(text, "v");
+    let at = |p: [f32; 3]| -> f32 {
+        let all: Vec<f32> = (0..m.positions.len())
+            .filter(|&i| m.positions[i] == p && m.normals[i] == [-1.0, 0.0, 0.0])
+            .map(|i| m.ao[i])
+            .collect();
+        assert!(
+            !all.is_empty() && all.iter().all(|&a| a == all[0]),
+            "{p:?}: {all:?}"
+        );
+        all[0]
+    };
+    assert_eq!(at([2.0, 1.0, 1.0]), 1.0 / 3.0);
+    assert_eq!(at([2.0, 1.0, 2.0]), 1.0 / 3.0);
+    assert_eq!(at([2.0, 2.0, 1.0]), 1.0);
+    assert_eq!(at([2.0, 2.0, 2.0]), 1.0);
+}
+
 #[test]
 fn faces_merge_only_where_occlusion_stays() {
     let on = mesh(CREASE, "v");
