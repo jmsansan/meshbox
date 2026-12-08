@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use crate::clip::Clip;
 use crate::document::{Document, Entry, Source};
+use crate::material::Look;
 use crate::mesher::{Quad, quads};
 use crate::model::{self, Tri};
 use crate::palette::Palette;
@@ -177,16 +178,9 @@ impl Frame {
     }
 }
 
-/// The color of a face whose normal is `axis`, `positive` or not, lit.
-fn shade(color: Color, axis: usize, positive: bool) -> Color {
-    let n = if positive { 1.0 } else { -1.0 };
-    lit(color, (LIGHT[axis] * n).max(0.0))
-}
-
-/// The color of a face with unit normal `n`, lit.
-fn shade_normal(color: Color, n: [f32; 3]) -> Color {
-    let dot = n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2];
-    lit(color, dot.max(0.0))
+/// How much light reaches a face with unit normal `n`, from 0 to 1.
+fn diffuse(n: [f32; 3]) -> f32 {
+    (n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]).max(0.0)
 }
 
 fn lit(color: Color, diffuse: f32) -> Color {
@@ -198,6 +192,73 @@ fn lit(color: Color, diffuse: f32) -> Color {
 
 /// A triangle in units with its lit color.
 type Lit = ([[f32; 3]; 3], Color);
+
+/// A view's triangles, lit: the opaque ones and the translucent ones.
+#[derive(Default)]
+struct Sides {
+    opaque: Vec<Lit>,
+    clear: Vec<Lit>,
+}
+
+impl Sides {
+    /// Adds a face of `color`, `translucent` or not, that `light` of the light
+    /// reaches, drawn as its key's material shows (#35): a glowing key with its own
+    /// color, unshaded, and a cutout key opaque where its alpha is at least half (as
+    /// glTF's mask at 0.5) and not at all where it is less.
+    fn push(
+        &mut self,
+        corners: [[f32; 3]; 3],
+        color: Color,
+        light: f32,
+        look: Look,
+        translucent: bool,
+    ) {
+        let mut color = if look.glow { color } else { lit(color, light) };
+        let mut translucent = translucent;
+        if look.cutout {
+            if color.a < 128 {
+                return;
+            }
+            color.a = 255;
+            translucent = false;
+        }
+        if translucent {
+            self.clear.push((corners, color));
+        } else {
+            self.opaque.push((corners, color));
+        }
+    }
+
+    /// Adds the triangles of `tris` that face `frame`'s camera.
+    fn triangles(&mut self, frame: &Frame, tris: &[Tri], translucent: bool) {
+        for t in tris.iter().filter(|t| frame.facing(t.normal)) {
+            self.push(t.corners, t.color, diffuse(t.normal), t.look, translucent);
+        }
+    }
+
+    /// Adds the triangles of a voxel model's rectangles `quads` that face `frame`'s
+    /// camera.
+    fn quads(&mut self, frame: &Frame, quads: &[Quad], palette: &Palette, translucent: bool) {
+        for q in quads.iter().filter(|q| frame.faces(q.axis, q.positive)) {
+            let (c, look) = palette
+                .keys
+                .get(q.cell as usize - 1)
+                .map_or((Color::TRANSPARENT, Look::default()), |&(k, c)| {
+                    (c, palette.look(k))
+                });
+            let mut n = [0.0; 3];
+            n[q.axis] = if q.positive { 1.0 } else { -1.0 };
+            let v = q.corners.map(|c| c.map(|v| v as f32));
+            self.push([v[0], v[1], v[2]], c, diffuse(n), look, translucent);
+            self.push([v[0], v[2], v[3]], c, diffuse(n), look, translucent);
+        }
+    }
+
+    /// Draws them.
+    fn render(&self, frame: &Frame, limits: &Limits) -> Result<Image> {
+        render(frame, &self.opaque, &self.clear, limits)
+    }
+}
 
 /// Draws one view of a model's triangles into a new image: `opaque` first, then
 /// `clear` blended at each pixel from the farthest to the nearest.
@@ -240,31 +301,6 @@ fn render(frame: &Frame, opaque: &[Lit], clear: &[Lit], limits: &Limits) -> Resu
     }
     canvas.blend_fragments(fragments);
     Ok(canvas.image)
-}
-
-/// The triangles of a voxel model's rectangles that face `frame`'s camera.
-fn quad_triangles(frame: &Frame, quads: &[Quad], palette: &Palette) -> Vec<Lit> {
-    let mut out = Vec::new();
-    for q in quads.iter().filter(|q| frame.faces(q.axis, q.positive)) {
-        let c = palette
-            .keys
-            .get(q.cell as usize - 1)
-            .map_or(Color::TRANSPARENT, |&(_, c)| c);
-        let color = shade(c, q.axis, q.positive);
-        let v = q.corners.map(|c| c.map(|v| v as f32));
-        out.push(([v[0], v[1], v[2]], color));
-        out.push(([v[0], v[2], v[3]], color));
-    }
-    out
-}
-
-/// The triangles of a model of primitives that face `frame`'s camera.
-fn shape_triangles(frame: &Frame, triangles: &[Tri]) -> Vec<Lit> {
-    triangles
-        .iter()
-        .filter(|t| frame.facing(t.normal))
-        .map(|t| (t.corners, shade_normal(t.color, t.normal)))
-        .collect()
 }
 
 /// A size in units as the label shows it: whole, or with up to two decimals.
@@ -365,18 +401,20 @@ fn view(
     options: &PreviewOptions,
     limits: &Limits,
 ) -> Result<Image> {
-    let (opaque, clear) = match (row.model, faces) {
+    let mut sides = Sides::default();
+    match (row.model, faces) {
         (Source::Voxels(m), Faces::Quads(o, c)) => {
             let palette = &doc.palettes[m.palette];
-            (
-                quad_triangles(frame, o, palette),
-                quad_triangles(frame, c, palette),
-            )
+            sides.quads(frame, o, palette, false);
+            sides.quads(frame, c, palette, true);
         }
-        (_, Faces::Triangles(o, c)) => (shape_triangles(frame, o), shape_triangles(frame, c)),
-        _ => (Vec::new(), Vec::new()),
-    };
-    let mut image = render(frame, &opaque, &clear, limits)?;
+        (_, Faces::Triangles(o, c)) => {
+            sides.triangles(frame, o, false);
+            sides.triangles(frame, c, true);
+        }
+        _ => {}
+    }
+    let mut image = sides.render(frame, limits)?;
     if frame.view == View::Top && options.grid {
         grid(&mut image, row.min, row.max, options.scale);
     }
@@ -791,12 +829,10 @@ fn strip_image(doc: &Document, strip: &Strip, frame: &Frame, limits: &Limits) ->
     for &tick in &strip.ticks {
         label_font::draw(&mut image, x, 0, &tick.to_string(), LABEL);
         let (o, c) = strip_triangles(doc, strip.clip, strip.entry, tick, limits)?;
-        let view = render(
-            frame,
-            &shape_triangles(frame, &o),
-            &shape_triangles(frame, &c),
-            limits,
-        )?;
+        let mut sides = Sides::default();
+        sides.triangles(frame, &o, false);
+        sides.triangles(frame, &c, true);
+        let view = sides.render(frame, limits)?;
         copy(&mut image, &view, x, label_font::HEIGHT + LABEL_GAP);
         x += cell + GAP;
     }
@@ -964,6 +1000,7 @@ fn visit_scene(
                 }),
                 normal: turn(t.normal),
                 color: t.color,
+                look: t.look,
             };
             o.iter().for_each(|t| f(&place(t), false));
             c.iter().for_each(|t| f(&place(t), true));
@@ -1032,7 +1069,7 @@ fn scene_frame(scene: &Scene, options: &PreviewOptions) -> Frame {
 
 /// A scene's 3/4 view, its triangles made now.
 fn scene_view(doc: &Document, scene: &Scene, frame: &Frame, limits: &Limits) -> Result<Image> {
-    let (mut opaque, mut clear) = (Vec::new(), Vec::new());
+    let mut sides = Sides::default();
     visit_scene(
         doc,
         scene.scatter,
@@ -1040,16 +1077,11 @@ fn scene_view(doc: &Document, scene: &Scene, frame: &Frame, limits: &Limits) -> 
         scene.instances,
         &mut |t, translucent| {
             if frame.facing(t.normal) {
-                let lit = (t.corners, shade_normal(t.color, t.normal));
-                if translucent {
-                    clear.push(lit);
-                } else {
-                    opaque.push(lit);
-                }
+                sides.push(t.corners, t.color, diffuse(t.normal), t.look, translucent);
             }
         },
     )?;
-    render(frame, &opaque, &clear, limits)
+    sides.render(frame, limits)
 }
 
 /// A scene alone: its label above its 3/4 view.

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::material::Material;
 use crate::{Color, Image, Limits, Result};
 
 /// A named set of one-character keys and their colors, in definition order, the
@@ -12,6 +13,8 @@ pub struct Palette {
     pub(crate) keys: Vec<(char, Color)>,
     /// Each ramp's name and keys, dark to light, inherited ramps first.
     pub(crate) ramps: Vec<(String, Vec<char>)>,
+    /// The keys' materials (#35), from the `material` blocks of the palette.
+    pub(crate) materials: Vec<(char, Material)>,
 }
 
 impl Palette {
@@ -27,6 +30,21 @@ impl Palette {
     pub fn ramps(&self) -> &[(String, Vec<char>)] {
         &self.ramps
     }
+    /// The material of `key` (#35), if a `material` block gives it one.
+    pub fn material(&self, key: char) -> Option<&Material> {
+        self.materials
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, m)| m)
+    }
+    /// The keys with materials and their materials, in the order written.
+    pub fn materials(&self) -> &[(char, Material)] {
+        &self.materials
+    }
+    /// How the preview draws `key`'s faces.
+    pub(crate) fn look(&self, key: char) -> crate::material::Look {
+        self.material(key).map(Material::look).unwrap_or_default()
+    }
     /// The color of `key`, if the palette has it.
     pub fn color(&self, key: char) -> Option<Color> {
         self.keys.iter().find(|(k, _)| *k == key).map(|&(_, c)| c)
@@ -40,7 +58,7 @@ impl Palette {
 /// Each key's UV is the center of its texel, so nearest sampling never reads a
 /// neighbor. Every model of a document uses this one texture, so a renderer can
 /// draw them all with it: one opaque material, and one blended material for the
-/// translucent triangles.
+/// translucent triangles, or one for each distinct [`Material`] of their keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaletteTexture {
     image: Image,

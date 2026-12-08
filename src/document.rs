@@ -250,6 +250,7 @@ impl Document {
         }
         let texture = self.palette_texture_with(limits)?;
         let png = texture.as_ref().map(|t| png::encode(t.image()));
+        let looks = gltf::Looks::new(&self.palettes, texture.as_ref());
         let empty = Mesh::default();
         let mut parts = vec![gltf::Part {
             name: &scatter.name,
@@ -319,7 +320,7 @@ impl Document {
                 }
             }
         }
-        gltf::glb_tree(&parts, &nodes, &[0], png.as_deref(), &[])
+        gltf::glb_tree(&parts, &nodes, &[0], png.as_deref(), &[], &looks)
     }
 
     /// The variants of the generated model named `name`, within the default
@@ -522,6 +523,7 @@ impl Document {
             built,
             png,
             clips: self.clips.clone(),
+            looks: gltf::Looks::new(&self.palettes, texture.as_ref()),
         })
     }
 
@@ -816,6 +818,8 @@ pub struct Export {
     graph: model::Graph,
     built: Built,
     png: Option<Vec<u8>>,
+    /// The materials of the palettes' keys (#35), found by texel.
+    looks: gltf::Looks,
     /// The document's clips, each written into the glb of its model.
     clips: Vec<Clip>,
 }
@@ -959,11 +963,11 @@ impl Export {
                 trs: None,
                 instances: None,
             }));
-            return gltf::glb_tree(&parts, &nodes, &[0], png, &[]);
+            return gltf::glb_tree(&parts, &nodes, &[0], png, &[], &self.looks);
         }
         let Some(tree) = model::tree(&self.graph, *e) else {
             let mesh = self.built.whole(*e);
-            return gltf::glb(&[gltf::Part { name, mesh }], png);
+            return gltf::glb(&[gltf::Part { name, mesh }], png, &self.looks);
         };
         let empty = Mesh::default();
         let parts: Vec<gltf::Part> = tree
@@ -1022,7 +1026,7 @@ impl Export {
                 }
             })
             .collect();
-        gltf::glb_tree(&parts, &nodes, &[0], png, &animations)
+        gltf::glb_tree(&parts, &nodes, &[0], png, &animations, &self.looks)
     }
 }
 

@@ -63,7 +63,8 @@ strips of frames.
 | Seeded rock and bush generators | Available |
 | Scattering over terrain as instances | Available |
 | Rigid animation with pivots and clips, glTF animation and preview strips | Available |
-| Materials and game-ready vertex data | Planned (0.6) |
+| Material properties per key: emissive, cutout, unlit, metallic, roughness | Available |
+| Baked voxel ambient occlusion and a foliage wind weight | Planned (0.6) |
 
 ## Install
 
@@ -136,6 +137,52 @@ meshbox file is an error that names it.
 
 `.` is empty space in a model whatever the palette says, and so is a fully
 transparent key.
+
+### Materials
+
+```meshbox
+palette house
+  w  #c8a070
+  y  #ffd27a
+  l  #3f7a3a
+  m  #9aa0a8
+
+material house
+  y  emissive=2.0     ; lit window
+  l  cutout           ; leaf cards
+  m  metallic=1 roughness=0.4
+```
+
+A `material PALETTE` block gives some of a palette's keys what a renderer needs beyond
+their color, one `KEY PROPERTY...` line a key:
+
+| Property | Meaning | In the glb |
+| --- | --- | --- |
+| `emissive=STRENGTH` | Glows with its own color, 0 to 1000 times | `emissiveTexture` (the palette texture) and `emissiveFactor` up to 1; past 1, `KHR_materials_emissive_strength` |
+| `cutout` | Its alpha is a mask at 0.5: drawn whole or not at all | `alphaMode: MASK`, `alphaCutoff: 0.5` |
+| `unlit` | Drawn with its color, without lighting | `KHR_materials_unlit` |
+| `metallic=` | 0 to 1 (0 when not given) | `metallicFactor` |
+| `roughness=` | 0 to 1 (1 when not given) | `roughnessFactor` |
+| `double_sided` | Both sides of its faces are drawn | `doubleSided` |
+
+Material blocks live apart from `palette` blocks so that a palette file stays valid
+in spritebox: keep them in the meshbox file that imports it. A key the palette does
+not have is `unknown_name`, and so is a palette the file does not have; a key given a
+material twice is `duplicate_name`. A palette `from=` another has the other's
+materials for the keys it has, unless its own blocks give them. Keys without a
+material draw as before.
+
+The glb has one glTF material for each distinct set of properties among the keys a
+model draws, for its opaque and its translucent triangles apart, all sampling the
+palette texture, and each primitive draws the triangles of one material. Those
+extensions are used, never required, so a viewer without them still draws the model.
+A viewer that follows `KHR_materials_unlit` ignores emission, so `unlit` with
+`emissive=` draws as `unlit`; `emissive=0` is no glow at all. Translucent keys of
+different materials are separate primitives, so their blending order between
+primitives is the renderer's.
+The preview draws `emissive` and `unlit` keys with their own color whatever the
+light, and a `cutout` key opaque where its alpha is at least a half and not at all
+where it is less. A terrain's water keeps its own material.
 
 ### Voxel models
 
@@ -844,7 +891,8 @@ imports (or 256, whichever is less).
   `Export::glb_files()` for a file per model. Each file has one scene with one node at
   the model's origin and, when the model has faces, the palette texture embedded as
   PNG with nearest filtering and clamped edges, an opaque material for opaque keys and
-  a blended one for translucent keys, and an animation for each clip of the model. The
+  a blended one for translucent keys (or one for each distinct
+  [material](#materials) of their keys), and an animation for each clip of the model. The
   showcase's files pass
   the Khronos glTF Validator with no errors or warnings, and Diamon's `gltf` feature
   imports them.
@@ -988,10 +1036,9 @@ declare, which `max_text_bytes`, `max_voxels` and `max_terrain_vertices` bound, 
 
 ## Limitations
 
-- Animation and materials are planned (see the
-  table above). Rotations are whole degrees.
-- Faces are colors from the palette texture; there is no ambient occlusion or
-  per-key material yet.
+- Rotations are whole degrees.
+- Faces are colors from the palette texture, one texel a key: a `cutout` key's face
+  is drawn whole or not at all, and there is no ambient occlusion yet.
 - Greedy meshing is fast, not minimal, and leaves T-junctions where large and small
   rectangles meet; every corner is exact, so there are no cracks.
 - Previews are orthographic, with one fixed light.

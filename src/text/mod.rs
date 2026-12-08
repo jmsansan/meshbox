@@ -5,6 +5,7 @@ mod derive;
 mod grid;
 mod import;
 pub(crate) mod lex;
+mod material;
 mod scatter;
 mod shapes;
 mod terrain;
@@ -26,7 +27,7 @@ use lex::{Node, Token};
 
 type Parsed<T> = Result<T, Error>;
 
-const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock`, `bush`, `scatter` or `clip`";
+const DIRECTIVES: &str = "`import`, `palette`, `voxels`, `model`, `grid`, `terrain`, `tree`, `rock`, `bush`, `scatter`, `clip` or `material`";
 
 /// More options than any directive takes, so that checking for duplicates stays cheap.
 const MAX_OPTIONS: usize = 16;
@@ -104,6 +105,7 @@ pub(crate) fn parse(
         terrains: Vec::new(),
         scatters: Vec::new(),
         clips: Vec::new(),
+        materials: Vec::new(),
         order: Vec::new(),
         definitions: 0,
         voxels: 0,
@@ -206,6 +208,7 @@ struct Parser<'a, 'l> {
     terrains: Vec<terrain::TerrainDef<'a>>,
     scatters: Vec<scatter::ScatterDef<'a>>,
     clips: Vec<clip::ClipDef<'a>>,
+    materials: Vec<material::MaterialDef<'a>>,
     /// The models in definition order.
     order: Vec<Def>,
     definitions: usize,
@@ -487,6 +490,7 @@ impl<'a> Parser<'a, '_> {
             "bush" => self.bush(node),
             "scatter" => self.scatter(node),
             "clip" => self.clip(node),
+            "material" => self.material(node),
             other if SPRITEBOX_DIRECTIVES.contains(&other) => Err(node.line.first().error(
                 ErrorCode::Syntax,
                 format!(
@@ -1003,6 +1007,7 @@ impl<'a> Parser<'a, '_> {
                 kept.push(p);
             }
         }
+        self.resolve_materials(&mut kept, &index);
         // Names are one space for every kind of model, checked in definition order.
         let mut names: HashMap<&str, Position> = HashMap::new();
         let mut repeated: HashSet<Def> = HashSet::new();
@@ -1490,6 +1495,7 @@ impl<'a> Parser<'a, '_> {
                     name: def.name.text.to_owned(),
                     keys,
                     ramps,
+                    materials: Vec::new(),
                 });
             }
         }
